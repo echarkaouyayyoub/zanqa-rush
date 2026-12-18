@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Multijoueur"
+  short_description: "Tester le Wi-Fi et les revanches entre amis"
+  default_prompt: "Utilise $zanqa-reseau pour vérifier la prochaine version de ZANQA RUSH."
