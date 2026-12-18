@@ -1,0 +1,120 @@
+// Tiny WebGL2 renderer. A second backend can replay the same draws offscreen for testing.
+function gpu(canvas) {
+  const gl=canvas.getContext('webgl2',{antialias:true,alpha:false,powerPreference:'high-performance'});
+  if(!gl)throw Error('WebGL 2 indisponible. Active l’accélération graphique ou essaie un navigateur récent.');
+  const programs=[[skyVert,skyFrag],[sceneVert,sceneFrag]].map(pair=>{
+    const p=gl.createProgram();
+    pair.forEach((src,i)=>{
+      const s=gl.createShader(i?gl.FRAGMENT_SHADER:gl.VERTEX_SHADER);
+      gl.shaderSource(s,src);gl.compileShader(s);
+      if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));
+      gl.attachShader(p,s);
+    });
+    gl.linkProgram(p);
+    if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
+    return {p,loc:{}};
+  });
+  const upload=m=>{
+    const vao=gl.createVertexArray();gl.bindVertexArray(vao);
+    const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.data),gl.STATIC_DRAW);
+    for(let i=0;i<4;i++){
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i,i===3?1:3,gl.FLOAT,false,40,12*i);
+    }
+    return {vao,count:m.data.length/10};
+  };
+  gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.enable(gl.BLEND);
+  gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  let program;
+  function draw(model,uniforms){
+    const next=programs[model?1:0];
+    if(next!==program){program=next;gl.useProgram(next.p);}
+    for(const name in uniforms) {
+      const u=uniforms[name],loc=program.loc[name]??=gl.getUniformLocation(program.p,name);
+      if(loc===null)continue;
+      if(typeof u==='number')gl.uniform1f(loc,u);
+      else if(u.length===9)gl.uniformMatrix3fv(loc,false,u);
+      else if(u.length===3)gl.uniform3fv(loc,u);
+      else gl.uniform2fv(loc,u);
+    }
+    gl.bindVertexArray(model?.vao??null);
+    gl.drawArrays(gl.TRIANGLES,0,model?.count??3);
+  }
+  return {upload,draw,clear(){
+    gl.viewport(0,0,canvas.width,canvas.height);
+    gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  }};
+}
+function Renderer(driver) {
+  const {upload,draw}=driver;
+  const world=makeWorld(upload),paint=new Map(),identity=basis(),zero=[0,0,0];
+  const model=color=>{
+    if(!paint.has(color)){
+      const m=new Mesh(3);buildCar(m,color);paint.set(color,upload(m));
+    }
+    return paint.get(color);
+  };
+  const shadow=new Mesh(7);
+  for(const [w,h] of [[1.2,2.42],[1.05,2.23]]) {
+    const ring=Array.from({length:28},(_,i)=>{
+      const t=i*Math.PI/14,f=a=>Math.sign(a)*Math.pow(Math.abs(a),.48);
+      return [w*f(Math.cos(t))+.11,.048,h*f(Math.sin(t))-.1];
+    });
+    for(const [i,p] of ring.entries())shadow.tri([0,.048,0],p,ring[(i+1)%ring.length],'#090f1e');
+    shadow.kind=6;
+  }
+  const blob=upload(shadow),thruster=new Mesh(5);
+  for(const x of [-.73,-.56,.56,.73])for(let j=0;j<6;j++) {
+    const p=i=>[x+.075*Math.cos(Math.PI*i/3),.28+.075*Math.sin(Math.PI*i/3),2.29];
+    thruster.tri(p(j),p(j+1),[x,.25,3.26],j%2?'#2ccfff':'#a6ffff');
+  }
+  const flame=upload(thruster);
+  function render(aspect,time,cars,player,showcaseColor) {
+    const showcase=!player;
+    let eye,target,shift=0,fov,progress;
+    if(showcase) {
+      progress=54;
+      const p=Sim.point(progress,-1.1),a=-.77+.095*Math.sin(time*.28);
+      const distance=6.55;
+      const pos=xyz(p);
+      eye=add(pos,[-Math.sin(a)*distance,1.62+.12*Math.cos(time*.42),-Math.cos(a)*distance]);
+      target=add(pos,[0,.84,0]);
+      shift=aspect>1.05?.302:0;
+      fov=2*Math.atan((aspect>1.05?.69:.422)/aspect);
+      cars=[{s:progress,x:-1.1,color:showcaseColor,turn:0,vx:0}];
+    } else {
+      progress=player.s;
+      const p=Sim.point(progress,player.x);
+      const turn=player.turn,shaking=player.wall>.24?.064*Math.cos(73*time):0;
+      const distance=7.65+player.v*.012;
+      eye=[p.x-p.fx*distance+p.fz*turn*.44,p.y+3.31-p.slope*distance+shaking,p.z-p.fz*distance-p.fx*turn*.44];
+      target=xyz(Sim.point(progress+9,player.x*.86),.94);
+      fov=(57+Math.min(player.v,60)*.11+(player.boost?5:0))*Math.PI/180;
+      if(aspect<1)fov*=1.2;
+    }
+    const front=unit(sub(target,eye)),right=unit(cross(front,worldUp)),up=cross(right,front);
+    const lensY=1/Math.tan(fov/2);
+    const view=[...right,...up,...front],lens=[lensY/aspect,lensY];
+    driver.clear();
+    draw(null,{view,lens,shift,time});
+    const shared={eye,view,lens,time,shift};
+    const base={...shared,origin:zero,rot:identity};
+    draw(world.terrain,base);
+    const list=world.groups.filter(g=>{
+      const delta=Sim.wrap(g.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
+      return delta>-290&&delta<350;
+    });
+    for(const g of list)draw(g.model,base);
+    for(const g of list)if(g.shade)draw(g.shade,base);
+    for(const c of cars) {
+      if(!showcase&&c!==player&&c.finish!=null)continue;
+      const p=Sim.point(c.s,c.x);
+      const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009;
+      const params={...shared,origin:xyz(p,.043),rot:basis(yaw,p.slope)};
+      draw(blob,params);draw(model(c.color),params);
+      if(c.boost)draw(flame,params);
+    }
+  }
+  return render;
+}

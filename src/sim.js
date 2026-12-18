@@ -65,7 +65,7 @@ globalThis.Sim = (() => {
   function create(players) {
     return {time:-3,phase:'countdown',cars:players.map((p,i)=>({
       id:p.id,name:p.name,color:p.color,bot:!!p.bot,slot:i,
-      s:-3-6*Math.floor(i/2),x:i%2?2.35:-2.35,v:0,vx:0,turn:0,charge:42,
+      s:-8-6*Math.floor(i/2),x:i%2?2.35:-2.35,v:0,vx:0,turn:0,charge:42,
       boost:false,drift:false,wall:0,hit:0,tile:-1,spark:0,finish:null,lapTime:0,split:0
     }))};
   }
