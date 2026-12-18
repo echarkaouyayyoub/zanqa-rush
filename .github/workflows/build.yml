@@ -1,0 +1,74 @@
+name: ZANQA RUSH test builds
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/native-godot]
+    paths: ['.github/workflows/build.yml', 'native/**', 'src/**', 'tools/**']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Test web build and prepare game data
+        run: |
+          node --test tests/*.test.mjs
+          node tools/build.mjs
+          node tools/bake.mjs
+      - name: Install Godot 4.8 and official export templates
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          url="https://github.com/godotengine/godot-builds/releases/download/4.8-stable"
+          editor=Godot_v4.8-stable_linux.x86_64
+          templates=Godot_v4.8-stable_export_templates.tpz
+          for file in SHA512-SUMS.txt "$editor.zip" "$templates"; do
+            curl -fsSL --retry 3 "$url/$file" -o "$file"
+          done
+          sha512sum --ignore-missing -c SHA512-SUMS.txt | tee verified
+          grep -F "$editor.zip: OK" verified
+          grep -F "$templates: OK" verified
+          unzip -q "$editor.zip"
+          sudo install -m755 "$editor" /usr/local/bin/godot
+          unzip -q "$templates"
+          mkdir -p ~/.local/share/godot/export_templates
+          mv templates ~/.local/share/godot/export_templates/4.8.stable
+      - name: Test native client and ENet host
+        run: |
+          godot --headless --path native --import
+          for suite in sim lan app; do
+            timeout 35 godot --headless --path native --script "res://tests/test_$suite.gd"
+          done
+      - name: Build desktop test packages
+        run: |
+          mkdir -p dist/{Windows,Linux,Android}
+          godot --headless --path native --export-release Windows ../dist/Windows/Zanqa-Rush.exe
+          godot --headless --path native --export-release Linux ../dist/Linux/Zanqa-Rush.x86_64
+          chmod +x dist/Linux/Zanqa-Rush.x86_64
+          dist/Linux/Zanqa-Rush.x86_64 --headless --quit-after 5
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zanqa-Rush-PC-and-offline
+          path: dist/
+          retention-days: 14
+      - name: Build Android test APK
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          cfg="$HOME/.config/godot/editor_settings-4.8.tres"
+          sed -i "s|^export/android/android_sdk_path = .*|export/android/android_sdk_path = \"$ANDROID_HOME\"|;s|^export/android/java_sdk_path = .*|export/android/java_sdk_path = \"$JAVA_HOME\"|" "$cfg"
+          godot --headless --path native --export-debug Android ../dist/Android/Zanqa-Rush-debug.apk
+          unzip -tq dist/Android/Zanqa-Rush-debug.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Zanqa-Rush-Android-test
+          path: dist/Android/*.apk
+          if-no-files-found: error
+          retention-days: 14
