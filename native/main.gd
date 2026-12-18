@@ -35,6 +35,8 @@ var show_touch := false
 
 
 func _ready() -> void:
+	get_tree().quit_on_go_back = false
+	Engine.max_fps = 60
 	add_child(ui)
 	ui.add_child(page)
 	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -305,7 +307,7 @@ func _network(packet: Dictionary) -> void:
 		previous = race
 		race = packet.state
 		packet_time = Time.get_ticks_msec()
-		if screen == "finish" and race.phase == "finished" and not fields.has("replay"):
+		if race.phase == "finished" and not fields.has("replay"):
 			_results()
 
 
@@ -386,10 +388,11 @@ func _results() -> void:
 	if first:
 		audio.event("finish")
 	var order: Array = sim.order(race.cars)
-	var p := _dialog("VICTOIRE !" if order[0].id == player else "ARRIVÉE", 518)
+	var p := _dialog("VICTOIRE !" if order[0].id == player and order[0].finish != null else "ARRIVÉE", 518)
 	for i in order.size():
 		var car: Dictionary = order[i]
-		var label := "En piste" if car.finish == null else _time(car.finish)
+		var pending := "Hors délai" if race.phase == "finished" else "En piste"
+		var label := pending if car.finish == null else _time(car.finish)
 		_label(str(i+1)+"     "+car.name,Rect2(p.x,p.y+107+i*47,325,44),22,Color(car.color))
 		_label(label,Rect2(p.x+337,p.y+107+i*47,160,44),25,Color.WHITE,true)
 		if car.id == player and car.finish != null:
@@ -403,9 +406,8 @@ func _results() -> void:
 		_button("REVANCHE",Rect2(p.x,p.y+354,488,60),lan.start_race,true)
 	else:
 		_label("En attente des autres pilotes…", Rect2(p.x,p.y+354,488,60),21)
-	fields.replay = race.phase == "finished"
-	if not fields.replay:
-		fields.erase("replay")
+	if race.phase == "finished":
+		fields.replay = true
 	_button("MENU PRINCIPAL",Rect2(p.x,p.y+428,488,58),_home)
 
 
@@ -420,9 +422,9 @@ func _input(e: InputEvent) -> void:
 				_home()
 		elif e.keycode == KEY_ENTER and screen == "home":
 			_solo()
-	if e is InputEventScreenTouch and screen == "play":
+	if (e is InputEventScreenTouch or e is InputEventScreenDrag) and screen == "play":
 		fingers.erase(e.index)
-		if e.pressed:
+		if e is InputEventScreenDrag or e.pressed:
 			for key: String in pads:
 				if pads[key].has_point(e.position):
 					fingers[e.index] = key
@@ -442,6 +444,11 @@ func _controls() -> Dictionary:
 
 
 func _physics_process(_dt: float) -> void:
+	if screen == "finish" and room.is_empty() and race.phase != "finished":
+		sim.step(race, {}, 1.0/60.0)
+		if race.phase == "finished":
+			_results()
+		return
 	if screen != "play":
 		return
 	var controls := _controls()
@@ -500,3 +507,18 @@ func _process(_delta: float) -> void:
 	fields.sector.text = sim.sector(maxf(0,me.s))
 	fields.lap.text = "TOUR   %d / 2" % (2 if me.s >= sim.length else 1)
 	fields.rank.text = "%d/%d" % [sim.order(cars).find(me)+1,cars.size()]
+
+
+func _notification(what: int) -> void:
+	if not is_node_ready():
+		return
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_APPLICATION_PAUSED:
+		fingers.clear()
+		if screen == "play":
+			_pause_menu()
+	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
+		match screen:
+			"home": get_tree().quit()
+			"play": _pause_menu()
+			"pause": _hud()
+			_: _home()

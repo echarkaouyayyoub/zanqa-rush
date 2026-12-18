@@ -7,6 +7,7 @@ const GEARS := [52.0, 88.0, 126.0, 168.0, 210.0, 260.0]
 const NOTES := [329.63, 493.88, 523.25, 659.26, 830.61, 987.77, 1318.51]
 var _voices := {}
 var _muted := false
+var _suspended := false
 var _running := false
 var _gear := 0
 var _cut := 0.0
@@ -93,7 +94,7 @@ func tick(speed_kmh: float, gas: bool, boost: bool, drift: bool) -> void:
 
 func _mix(key: String, pitch: float, level: float, blend: float) -> void:
 	var player: AudioStreamPlayer = _voices[key]
-	if not _running or _muted:
+	if not _running or _muted or _suspended:
 		level = 0.0
 	if not player.playing:
 		if level <= 0.0:
@@ -127,7 +128,7 @@ func stop_engine() -> void:
 	_gear = 0
 
 func event(name: String) -> void:
-	if _muted or name not in ["go", "count", "boost", "finish", "hit", "click"] or not _voices.has(name):
+	if _muted or _suspended or name not in ["go", "count", "boost", "finish", "hit", "click"] or not _voices.has(name):
 		return
 	if name == "hit":
 		if _impact_delay > 0.0:
@@ -140,3 +141,12 @@ func mute(value: bool) -> void:
 	if value:
 		for player in _voices.values():
 			player.stop()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+		_suspended = true
+		stop_engine()
+		for voice: AudioStreamPlayer in _voices.values():
+			voice.stop()
+	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		_suspended = false

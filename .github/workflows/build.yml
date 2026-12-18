@@ -2,7 +2,7 @@ name: ZANQA RUSH test builds
 on:
   workflow_dispatch:
   push:
-    branches: [feat/native-godot]
+    branches: [main, feat/native-godot]
     paths: ['.github/workflows/build.yml', 'native/**', 'src/**', 'tools/**']
 permissions:
   contents: read
@@ -51,6 +51,9 @@ jobs:
           mkdir -p dist/{Windows,Linux,Android}
           godot --headless --path native --export-release Windows ../dist/Windows/Zanqa-Rush.exe
           godot --headless --path native --export-release Linux ../dist/Linux/Zanqa-Rush.x86_64
+          for asset in dist/{Windows/Zanqa-Rush.exe,Windows/Zanqa-Rush.pck,Linux/Zanqa-Rush.x86_64,Linux/Zanqa-Rush.pck}; do
+            test -s "$asset"
+          done
           chmod +x dist/Linux/Zanqa-Rush.x86_64
           dist/Linux/Zanqa-Rush.x86_64 --headless --quit-after 5
       - uses: actions/upload-artifact@v4
@@ -62,6 +65,12 @@ jobs:
         run: |
           set -euo pipefail
           export JAVA_HOME="$JAVA_HOME_17_X64"
+          test -x "$ANDROID_HOME/platform-tools/adb"
+          test -d "$ANDROID_HOME/build-tools"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="$RUNNER_TEMP/zanqa-debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER=androiddebugkey
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD=android
+          "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$GODOT_ANDROID_KEYSTORE_DEBUG_PATH" -alias androiddebugkey -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 180 -dname "CN=Android Debug,O=Android,C=US"
           cfg="$HOME/.config/godot/editor_settings-4.8.tres"
           sed -i "s|^export/android/android_sdk_path = .*|export/android/android_sdk_path = \"$ANDROID_HOME\"|;s|^export/android/java_sdk_path = .*|export/android/java_sdk_path = \"$JAVA_HOME\"|" "$cfg"
           godot --headless --path native --export-debug Android ../dist/Android/Zanqa-Rush-debug.apk

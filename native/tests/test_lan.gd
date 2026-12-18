@@ -17,6 +17,7 @@ class ShortRace extends "res://race_sim.gd":
 var peers: Array = []
 var latest: Array = [{}, {}, {}, {}]
 var errors: Array[String] = []
+var parked := false
 
 
 func _initialize() -> void:
@@ -37,7 +38,7 @@ func _wait_for(condition: Callable, message: String) -> bool:
 			quit(1)
 			return false
 		for peer in peers:
-			peer.input_controls({"gas": true, "steer": 0.0})
+			peer.input_controls({"gas": not (parked and peer == peers[3]), "steer": 0.0})
 		await physics_frame
 	return true
 
@@ -80,6 +81,17 @@ func _run() -> void:
 				return
 	peers[0].start_race()
 	if not await _wait_for(func() -> bool: return latest[2].round == 2, "Missing rematch"):
+		return
+	parked = true
+	peers[0].finish_grace = 0.3
+	if not await _wait_for(func() -> bool: return latest[0].state.phase == "finished", "Idle peer locked race"):
+		return
+	if latest[0].state.cars[3].finish != null:
+		push_error("Idle peer was assigned a finish time")
+		quit(1)
+		return
+	peers[0].start_race()
+	if not await _wait_for(func() -> bool: return latest[2].round == 3, "No rematch after timeout"):
 		return
 	peers[3].leave()
 	if not await _wait_for(func() -> bool: return latest[1].state.cars.size() == 3, "Player not removed"):

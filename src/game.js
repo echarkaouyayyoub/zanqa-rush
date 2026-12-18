@@ -67,16 +67,16 @@
     const c=race.cars.find(c=>c.id===playerId),order=Sim.order(race.cars),place=order.indexOf(c)+1;
     if(screen!=='results') {
       navigate('results');Sound.event('finish');
-      if(!startBest||c.finish<startBest)save('best',c.finish);
+      if(c.finish!==null&&(!startBest||c.finish<startBest))save('best',c.finish);
     }
-    set('outcome',place===1?'Victoire !':place+'ᵉ place');
+    set('outcome',c.finish===null?'Hors délai':place===1?'Victoire !':place+'ᵉ place');
     $('scores').replaceChildren();
     for(const [i,p] of order.entries()){
-      const label=p.finish===null?'En piste':i===0?format(p.finish):'+'+(p.finish-order[0].finish).toFixed(3)+' s';
+      const label=p.finish===null?(race.phase==='finished'?'Hors délai':'En piste'):i===0?format(p.finish):'+'+(p.finish-order[0].finish).toFixed(3)+' s';
       row('scores',{...p,name:(i+1)+'  '+p.name},label);
     }
     const record=!startBest||c.finish<startBest?'Nouveau record personnel !':'Record personnel　'+format(startBest);
-    set('record','Ton chrono　'+format(c.finish)+'　·　'+record);
+    set('record',c.finish===null?'La course est terminée. Lance une revanche.':'Ton chrono　'+format(c.finish)+'　·　'+record);
     const waiting=room&&race.phase!=='finished',guest=room&&room.host!==playerId;
     const insufficient=room&&room.players.length<2;
     $('again').disabled=!!(waiting||guest||insufficient);
@@ -97,7 +97,7 @@
     if(!race||room.state.time<race.time-.3)begin(room.state,room.id);
     else {
       previous=race;race=room.state;
-      if(screen==='results')finish();
+      if(screen==='results'||race.phase==='finished')finish();
     }
     lastPacket=performance.now();
   };
@@ -167,8 +167,19 @@
     b.onpointerdown=e=>{
       e.preventDefault();b.setPointerCapture(e.pointerId);held.set(e.pointerId,b.dataset.key);b.classList.add('active');
     };
+    function updatePresses(){
+      const buttons=[...held.values()];
+      document.querySelectorAll('[data-key]').forEach(key=>key.classList.toggle('active',buttons.includes(key.dataset.key)));
+    }
+    b.onpointermove=e=>{
+      if(!b.hasPointerCapture(e.pointerId)||screen!=='play')return;
+      const key=document.elementFromPoint(e.clientX,e.clientY)?.closest('[data-key]');
+      if(key)held.set(e.pointerId,key.dataset.key);
+      else held.delete(e.pointerId);
+      updatePresses();
+    };
     b.onpointerup=b.onpointercancel=b.onlostpointercapture=e=>{
-      held.delete(e.pointerId);b.classList.remove('active');
+      held.delete(e.pointerId);updatePresses();
     };
   }
   const path=Array.from({length:240},(_,i)=>Sim.center(i*Sim.length/240));
@@ -232,6 +243,9 @@
       }
       const me=race.cars.find(c=>c.id===playerId);
       if(screen==='play')hud(me,controls);
+      else if(screen==='results'&&!room&&race.phase==='finished'&&!race.displayed){
+        race.displayed=true;finish();
+      }
     }
     if(screen==='play'||now-lastDraw>40){
       lastDraw=now;

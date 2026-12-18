@@ -11,6 +11,7 @@ const LIMIT := 4
 const TIMEOUT := 8000
 const STEP := 1.0 / 60.0
 
+var finish_grace := 45.0
 var _sim: Object
 var _peer: ENetMultiplayerPeer
 var _hosting := false
@@ -299,5 +300,10 @@ func _physics_process(_delta: float) -> void:
 			_broadcast(true)
 		return
 	_sim.step(_race, _inputs, STEP)
+	# Keep a parked or backgrounded peer from locking all players out of rematches.
+	if not _race.has("deadline") and _race.cars.any(func(c: Dictionary) -> bool: return c.finish != null):
+		_race.deadline = _race.time + finish_grace
+	if _race.has("deadline") and _race.time >= _race.deadline:
+		_race.phase = "finished"
 	if _race.phase == "finished" or _tick % 3 == 0:
 		_broadcast(_race.phase == "finished")

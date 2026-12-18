@@ -13,6 +13,7 @@ var _groups: Array[Node3D] = []
 var _locations := PackedFloat32Array()
 var _models: Array[ArrayMesh] = []
 var _paints: Dictionary
+var _default_paint: int
 var _blob: int
 var _flame: int
 var _cars: Array[Node3D] = []
@@ -80,6 +81,7 @@ func setup(sim: RefCounted) -> void:
 		push_error("Décor manquant ou invalide. Exécuter node tools/bake.mjs depuis la racine du projet.")
 		return
 	_paints = meta.paints
+	_default_paint = int(_paints.values()[0])
 	_blob = int(meta.shadow)
 	_flame = int(meta.flame)
 	_instance(self, int(meta.world.terrain))
@@ -108,7 +110,7 @@ func setup(sim: RefCounted) -> void:
 
 
 func _draw_car(slot: int, c: Dictionary) -> void:
-	var model_index := int(_paints.get(c.color, _paints.values()[0]))
+	var model_index := int(_paints.get(c.color, _default_paint))
 	if slot == _cars.size():
 		var chassis := Node3D.new()
 		add_child(chassis)
@@ -134,6 +136,7 @@ func update_view(cars: Array, player: Dictionary, paint: String) -> void:
 	var size := get_viewport().get_visible_rect().size
 	var aspect := size.x / maxf(size.y, 1.0)
 	var time := Time.get_ticks_msec() * 0.001
+	var length: float = _sim.length
 	var progress: float
 	var eye: Vector3
 	var target: Vector3
@@ -163,14 +166,14 @@ func update_view(cars: Array, player: Dictionary, paint: String) -> void:
 		var fov := 57.0 + minf(player.v, 60.0) * 0.11 + (5.0 if player.boost else 0.0)
 		_camera.set_perspective(fov * (1.2 if aspect < 1.0 else 1.0), 0.1, 950.0)
 		for car: Dictionary in cars:
-			if car.id != player.id and car.finish != null:
+			var gap := wrapf(car.s - progress, -length * 0.5, length * 0.5)
+			if car.id != player.id and (car.finish != null or gap < -260.0 or gap > 320.0):
 				continue
 			_draw_car(visible_count, car)
 			visible_count += 1
 	_camera.look_at_from_position(eye, target, Vector3.UP)
 	for i in range(visible_count, _cars.size()):
 		_cars[i].visible = false
-	var length: float = _sim.length
 	for i in _groups.size():
 		var delta := wrapf(_locations[i] - progress, -length * 0.5, length * 0.5)
 		_groups[i].visible = delta > -290.0 and delta < 350.0
