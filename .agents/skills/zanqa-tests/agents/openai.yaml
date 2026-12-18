@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Essais de jeu"
+  short_description: "Rejouer des parcours et tester le multitouch"
+  default_prompt: "Utilise $zanqa-tests pour vérifier la prochaine version de ZANQA RUSH."

@@ -105,7 +105,7 @@ function newCode(rooms) {
 }
 
 // The same deterministic simulation runs in the solo client and the LAN host.
-export function createLanServer(sim) {
+export function createLanServer(sim, finishGrace = 45) {
   const ips = addresses();
   const rooms = new Map(), sessions = new Map(), activity = new Map();
   const colors = [...new Set(sim.colors)];
@@ -267,6 +267,10 @@ export function createLanServer(sim) {
       let send = false;
       while (room.accumulator >= STEP && room.state.phase !== 'finished') {
         sim.step(room.state, inputs, STEP);
+        const state = room.state;
+        if (state.deadline == null && state.cars.some(c => c.finish != null))
+          state.deadline = state.time + finishGrace;
+        if (state.time >= state.deadline) state.phase = 'finished';
         room.accumulator -= STEP;
         if (++room.tick % 3 === 0) send = true;
       }

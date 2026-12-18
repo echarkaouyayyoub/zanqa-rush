@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Conduite et IA"
+  short_description: "Régler la conduite et comparer les chronos"
+  default_prompt: "Utilise $zanqa-pilotage pour vérifier la prochaine version de ZANQA RUSH."

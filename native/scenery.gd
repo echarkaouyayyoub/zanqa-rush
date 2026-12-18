@@ -1,0 +1,179 @@
+extends Node3D
+## The baked scene contains the same triangles, flat normals, and material IDs
+## as the web edition. Run "node tools/bake.mjs" after editing the generators.
+
+const COAST := preload("res://coast.gdshader")
+const SHADOW := preload("res://coast_shadow.gdshader")
+const SKY := preload("res://coast_sky.gdshader")
+const ART := "res://generated/coast.zrb"
+
+var _sim: RefCounted
+var _camera := Camera3D.new()
+var _groups: Array[Node3D] = []
+var _locations := PackedFloat32Array()
+var _models: Array[ArrayMesh] = []
+var _paints: Dictionary
+var _default_paint: int
+var _blob: int
+var _flame: int
+var _cars: Array[Node3D] = []
+var _solid := ShaderMaterial.new()
+var _shade := ShaderMaterial.new()
+
+
+func _read_model(data: PackedFloat32Array, n: int) -> ArrayMesh:
+	var vertices := PackedVector3Array()
+	var normals := PackedVector3Array()
+	var colors := PackedColorArray()
+	vertices.resize(n)
+	normals.resize(n)
+	colors.resize(n)
+	for i in n:
+		var j := i * 10
+		vertices[i] = Vector3(data[j], data[j + 1], data[j + 2])
+		normals[i] = Vector3(data[j + 3], data[j + 4], data[j + 5])
+		colors[i] = Color(data[j + 6], data[j + 7], data[j + 8], data[j + 9] / 255.0)
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	var result := ArrayMesh.new()
+	result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	result.surface_set_material(0, _shade if data[9] >= 6.0 else _solid)
+	return result
+
+
+func _load_assets() -> Dictionary:
+	var zipped := FileAccess.get_file_as_bytes(ART)
+	var bytes := zipped.decompress_dynamic(67108864, FileAccess.COMPRESSION_GZIP)
+	if bytes.size() < 8 or bytes.slice(0, 4).get_string_from_ascii() != "ZR01":
+		return {}
+	var cursor := 8 + bytes.decode_u32(4)
+	var meta: Dictionary = JSON.parse_string(bytes.slice(8, cursor).get_string_from_utf8())
+	for i in int(meta.count):
+		if cursor + 4 > bytes.size():
+			return {}
+		var n := bytes.decode_u32(cursor)
+		cursor += 4
+		if n <= 0 or n % 3 or cursor + n * 40 > bytes.size():
+			return {}
+		var data := bytes.slice(cursor, cursor + n * 40).to_float32_array()
+		_models.append(_read_model(data, n))
+		cursor += n * 40
+	return meta
+
+
+func _instance(parent: Node3D, index: int) -> MeshInstance3D:
+	var model := MeshInstance3D.new()
+	model.mesh = _models[index]
+	model.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(model)
+	return model
+
+
+func setup(sim: RefCounted) -> void:
+	_sim = sim
+	_solid.shader = COAST
+	_shade.shader = SHADOW
+	var meta := _load_assets()
+	if meta.is_empty():
+		push_error("Décor manquant ou invalide. Exécuter node tools/bake.mjs depuis la racine du projet.")
+		return
+	_paints = meta.paints
+	_default_paint = int(_paints.values()[0])
+	_blob = int(meta.shadow)
+	_flame = int(meta.flame)
+	_instance(self, int(meta.world.terrain))
+	for entry: Dictionary in meta.world.groups:
+		var group := Node3D.new()
+		add_child(group)
+		_instance(group, int(entry.model))
+		if entry.shade != null:
+			_instance(group, int(entry.shade))
+		_groups.append(group)
+		_locations.append(entry.s)
+	var sky_material := ShaderMaterial.new()
+	sky_material.shader = SKY
+	var sky := Sky.new()
+	sky.sky_material = sky_material
+	sky.process_mode = Sky.PROCESS_MODE_REALTIME
+	var environment := Environment.new()
+	environment.background_mode = Environment.BG_SKY
+	environment.sky = sky
+	environment.ambient_light_source = Environment.AMBIENT_SOURCE_DISABLED
+	environment.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	_camera.environment = environment
+	add_child(_camera)
+	_camera.current = true
+	update_view([], {}, _sim.colors[0])
+
+
+func _draw_car(slot: int, c: Dictionary) -> void:
+	var model_index := int(_paints.get(c.color, _default_paint))
+	if slot == _cars.size():
+		var chassis := Node3D.new()
+		add_child(chassis)
+		_instance(chassis, model_index)
+		_instance(chassis, _blob)
+		_instance(chassis, _flame)
+		_cars.append(chassis)
+	var root := _cars[slot]
+	var body: MeshInstance3D = root.get_child(0)
+	if body.mesh != _models[model_index]:
+		body.mesh = _models[model_index]
+	root.visible = true
+	root.get_child(2).visible = c.get("boost", false)
+	var p: Dictionary = _sim.point(c.s, c.x)
+	var yaw: float = p.yaw - c.turn * (0.34 if c.get("drift", false) else 0.09) - c.vx * 0.009
+	var rot := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, atan(p.slope))
+	root.transform = Transform3D(rot, Vector3(p.x, p.y + 0.043, p.z))
+
+
+func update_view(cars: Array, player: Dictionary, paint: String) -> void:
+	if _paints.is_empty():
+		return
+	var size := get_viewport().get_visible_rect().size
+	var aspect := size.x / maxf(size.y, 1.0)
+	var time := Time.get_ticks_msec() * 0.001
+	var length: float = _sim.length
+	var progress: float
+	var eye: Vector3
+	var target: Vector3
+	var visible_count := 0
+	if player.is_empty():
+		progress = 54.0
+		var point: Dictionary = _sim.point(progress, -1.1)
+		var center := Vector3(point.x, point.y, point.z)
+		var angle := -0.77 + 0.095 * sin(time * 0.28)
+		eye = center + Vector3(-sin(angle) * 6.55, 1.62 + 0.12 * cos(time * 0.42), -cos(angle) * 6.55)
+		target = center + Vector3.UP * 0.84
+		# An off-axis frustum leaves room to the left for the main menu.
+		var half_width := (0.69 if aspect > 1.05 else 0.422) * 0.1
+		var shift := -0.302 * half_width if aspect > 1.05 else 0.0
+		_camera.set_frustum(half_width * 2.0 / aspect, Vector2(shift, 0.0), 0.1, 950.0)
+		_draw_car(0, {"s": progress, "x": -1.1, "turn": 0.0, "vx": 0.0, "color": paint})
+		visible_count = 1
+	else:
+		progress = player.s
+		var p: Dictionary = _sim.point(progress, player.x)
+		var shake := 0.064 * cos(73.0 * time) if player.wall > 0.24 else 0.0
+		var distance: float = 7.65 + player.v * 0.012
+		eye = Vector3(p.x - p.fx * distance + p.fz * player.turn * 0.44,
+			p.y + 3.31 - p.slope * distance + shake, p.z - p.fz * distance - p.fx * player.turn * 0.44)
+		var ahead: Dictionary = _sim.point(progress + 9.0, player.x * 0.86)
+		target = Vector3(ahead.x, ahead.y + 0.94, ahead.z)
+		var fov := 57.0 + minf(player.v, 60.0) * 0.11 + (5.0 if player.boost else 0.0)
+		_camera.set_perspective(fov * (1.2 if aspect < 1.0 else 1.0), 0.1, 950.0)
+		for car: Dictionary in cars:
+			var gap := wrapf(car.s - progress, -length * 0.5, length * 0.5)
+			if car.id != player.id and (car.finish != null or gap < -260.0 or gap > 320.0):
+				continue
+			_draw_car(visible_count, car)
+			visible_count += 1
+	_camera.look_at_from_position(eye, target, Vector3.UP)
+	for i in range(visible_count, _cars.size()):
+		_cars[i].visible = false
+	for i in _groups.size():
+		var delta := wrapf(_locations[i] - progress, -length * 0.5, length * 0.5)
+		_groups[i].visible = delta > -290.0 and delta < 350.0

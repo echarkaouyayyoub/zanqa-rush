@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Rendu 3D"
+  short_description: "Vérifier les maillages et la fluidité mobile"
+  default_prompt: "Utilise $zanqa-rendu pour vérifier la prochaine version de ZANQA RUSH."

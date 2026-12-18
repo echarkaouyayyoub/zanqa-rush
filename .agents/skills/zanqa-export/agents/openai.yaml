@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Versions natives"
+  short_description: "Préparer les versions PC et Android du jeu"
+  default_prompt: "Utilise $zanqa-export pour vérifier la prochaine version de ZANQA RUSH."

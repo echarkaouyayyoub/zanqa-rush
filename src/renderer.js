@@ -108,7 +108,8 @@ function Renderer(driver) {
     for(const g of list)draw(g.model,base);
     for(const g of list)if(g.shade)draw(g.shade,base);
     for(const c of cars) {
-      if(!showcase&&c!==player&&c.finish!=null)continue;
+      const gap=Sim.wrap(c.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
+      if(!showcase&&c!==player&&(c.finish!=null||gap < -260||gap>320))continue;
       const p=Sim.point(c.s,c.x);
       const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009;
       const params={...shared,origin:xyz(p,.043),rot:basis(yaw,p.slope)};

@@ -1,0 +1,4 @@
+interface:
+  display_name: "ZANQA RUSH · Son moteur"
+  short_description: "Contrôler les boucles moteur et les effets audio"
+  default_prompt: "Utilise $zanqa-audio pour vérifier la prochaine version de ZANQA RUSH."

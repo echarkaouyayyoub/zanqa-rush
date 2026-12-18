@@ -10,8 +10,8 @@ import '../src/sim.js';
 const Sim = globalThis.Sim;
 const browserSource = await readFile(new URL('../src/lan.js', import.meta.url), 'utf8');
 
-async function serve(t, sim = Sim) {
-  const server = createLanServer(sim);
+async function serve(t, sim = Sim, grace = 45) {
+  const server = createLanServer(sim, grace);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -152,4 +152,26 @@ test('Inputs are validated, expire on silence and stop at a disconnected stream'
   await reader.cancel();
   await until(() => b.frame.state.cars.length === 1 && b.frame.host === b.frame.id);
   assert.equal((await post('input', { token, input })).status, 401);
+});
+
+test('A parked player gets no invented time and cannot lock the rematch', async t => {
+  const { client } = await serve(t, {
+    ...Sim, create(players) {
+      const race = Sim.create(players);
+      race.time = 0;
+      race.cars[0].s = Sim.length * Sim.laps - .03;
+      return race;
+    }
+  }, .25);
+  const a = client(), b = client();
+  await a.lan.create('Rim');
+  await b.lan.join(a.frame.code, 'Hicham');
+  await a.lan.start();
+  await until(() => a.frame.state?.phase === 'race');
+  a.lan.input({ gas: true });
+  await until(() => b.frame.state?.phase === 'finished');
+  assert.equal(b.frame.state.cars[1].finish, null);
+  assert.ok(b.frame.state.cars[0].finish > 0);
+  await a.lan.start();
+  await until(() => b.frame.state?.phase === 'race');
 });
