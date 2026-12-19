@@ -25,7 +25,8 @@ var fields := {}
 var fingers := {}
 var pads := {}
 var last_cue := ""
-var impacts := 0
+var _levels_changed := false
+var levels := {"engine": 1.0, "effects": 1.0, "shake": 0.7}
 var boosting := false
 var last_tile := -1
 var tile_at := -1.0
@@ -59,6 +60,9 @@ func _ready() -> void:
 	lan.setup(sim)
 	lan.frame.connect(_network)
 	lan.failed.connect(_error)
+	for key: String in levels:
+		levels[key] = clampf(float(profile.get_value("driver", key, levels[key])), 0.0, 1.0)
+	audio.set_levels(levels.engine, levels.effects)
 	audio.mute(muted)
 	scenery.setup(sim)
 	notice = Label.new()
@@ -91,11 +95,16 @@ func _resize() -> void:
 		_lobby()
 	elif screen == "pause":
 		_pause_menu()
+	elif screen == "settings":
+		_settings()
 	elif screen == "finish":
 		_results()
 
 
 func _page(next: String) -> void:
+	if screen == "settings" and next != "settings" and _levels_changed:
+		profile.save("user://pilot.cfg")
+		_levels_changed = false
 	screen = next
 	for c in page.get_children():
 		page.remove_child(c)
@@ -186,6 +195,7 @@ func _home() -> void:
 	var best := float(profile.get_value("driver", "best", 0.0))
 	if best > 0:
 		_label("RECORD     "+_time(best), Rect2(x, y+517, 360, 36), 20, CYAN)
+	_button("RÉGLAGES", Rect2(size.x-443, 28, 139, 52), _settings, false, 23)
 	_button("COMMANDES", Rect2(size.x-291, 28, 144, 52), _guide, false, 23)
 	_button("MUET" if muted else "SON", Rect2(size.x-134, 28, 103, 52), _mute, false, 23)
 	var left := size.x * 0.68 - 185.0
@@ -205,7 +215,10 @@ func _mute() -> void:
 	muted = not muted
 	audio.mute(muted)
 	_save("silent", muted)
-	_home()
+	if screen == "settings":
+		_settings()
+	else:
+		_home()
 
 
 func _paint(c: String) -> void:
@@ -220,6 +233,42 @@ func _dialog(title: String, height: int) -> Vector2:
 	_panel(Rect2(pos, Vector2(552, height)), BG)
 	_label(title, Rect2(pos + Vector2(32, 18), Vector2(488, 70)), 53, ACCENT, true)
 	return pos + Vector2(32, 0)
+
+
+func _level_row(key: String, title: String, p: Vector2) -> void:
+	_label(title, Rect2(p.x, p.y, 380, 34), 22)
+	var amount := _label("", Rect2(p.x+390, p.y, 98, 34), 22, CYAN, false, true)
+	var slider := HSlider.new()
+	slider.step = 5
+	slider.value = levels[key] * 100.0
+	amount.text = "%d %%" % slider.value
+	_place(slider, Rect2(p.x, p.y+31, 488, 48))
+	slider.mouse_filter = Control.MOUSE_FILTER_STOP
+	slider.value_changed.connect(func(value: float) -> void:
+		levels[key] = value / 100.0
+		amount.text = "%d %%" % value
+		audio.set_levels(levels.engine, levels.effects)
+		profile.set_value("driver", key, levels[key])
+		_levels_changed = true
+	)
+	fields[key] = slider
+
+
+func _settings() -> void:
+	_page("settings")
+	var p := _dialog("SON ET EFFETS", 512)
+	_level_row("engine", "Moteurs", p + Vector2(0, 91))
+	_level_row("effects", "Route, pneus et chocs", p + Vector2(0, 175))
+	_level_row("shake", "Secousses de caméra", p + Vector2(0, 259))
+	_button("ACTIVER LE SON" if muted else "COUPER LE SON", Rect2(p.x,p.y+350,488,58),_mute)
+	_button("RETOUR", Rect2(p.x,p.y+424,488,58), _close_settings, true)
+
+
+func _close_settings() -> void:
+	if race.is_empty():
+		_home()
+	else:
+		_pause_menu()
 
 
 func _guide() -> void:
@@ -324,7 +373,7 @@ func _begin(state: Dictionary, id: String) -> void:
 	player = id
 	race = state
 	previous = {}
-	impacts = 0
+	audio.reset_race()
 	boosting = false
 	last_cue = ""
 	last_tile = -1
@@ -343,7 +392,7 @@ func _hud() -> void:
 	fields.time = _label("", Rect2(size.x-316,24,202,63),38,Color.WHITE,true,true)
 	_button("II", Rect2(size.x-101,26,68,64), _pause_menu)
 	fields.signal_text = _label("", Rect2(0,size.y*0.21,size.x,156),116,ACCENT,true,true)
-	fields.hint = _label("", Rect2(0,size.y*0.17,size.x,48),23,CYAN,false,true)
+	fields.hint = _label("", Rect2(0,size.y*0.17,size.x,48),23,Color.WHITE,false,true)
 	var y := size.y-(271 if show_touch else 166)
 	_panel(Rect2(size.x-248,y,217,134))
 	fields.speed = _label("", Rect2(size.x-234,y+4,190,78),56,Color.WHITE,true,true)
@@ -367,14 +416,16 @@ func _hud() -> void:
 
 
 func _pause_menu() -> void:
+	lan.input_controls({})
 	_page("pause")
-	var p := _dialog("PAUSE" if room.is_empty() else "COURSE EN COURS", 361)
+	var p := _dialog("PAUSE" if room.is_empty() else "COURSE EN COURS", 434)
 	if not room.is_empty():
 		_label("La partie continue pour les autres pilotes.",Rect2(p.x,p.y+106,488,54),20)
 	else:
 		_button("RECOMMENCER", Rect2(p.x,p.y+105,488,60),_solo)
 	_button("REPRENDRE", Rect2(p.x,p.y+180,488,60),_hud,true)
-	_button("QUITTER LA COURSE", Rect2(p.x,p.y+255,488,60),_home)
+	_button("SON ET EFFETS", Rect2(p.x,p.y+255,488,60),_settings)
+	_button("QUITTER LA COURSE", Rect2(p.x,p.y+330,488,60),_home)
 
 
 func _time(t: float) -> String:
@@ -418,6 +469,8 @@ func _input(e: InputEvent) -> void:
 				_pause_menu()
 			elif screen == "pause":
 				_hud()
+			elif screen == "settings":
+				_close_settings()
 			else:
 				_home()
 		elif e.keycode == KEY_ENTER and screen == "home":
@@ -465,13 +518,15 @@ func _process(_delta: float) -> void:
 		scenery.update_view([], {}, paint)
 		return
 	var cars: Array = race.cars
+	var view_time: float = race.time
 	if not previous.is_empty() and race.phase == "race":
 		var t := clampf((Time.get_ticks_msec()-packet_time)/50.0,0.0,1.0)
+		view_time = lerpf(previous.time, race.time, t)
 		cars = race.cars.duplicate(true)
 		for car: Dictionary in cars:
 			for old: Dictionary in previous.cars:
 				if old.id == car.id and car.finish == null:
-					for k in ["s","x","turn","vx"]:
+					for k in ["s","x","turn","vx","yawKick"]:
 						car[k] = lerpf(old[k],car[k],t)
 	var me: Dictionary = {}
 	for c: Dictionary in cars:
@@ -479,7 +534,7 @@ func _process(_delta: float) -> void:
 			me = c
 	if me.is_empty():
 		return
-	scenery.update_view(cars, me, paint)
+	scenery.update_view(cars, me, paint, view_time, levels.shake)
 	if screen != "play":
 		return
 	if me.finish != null:
@@ -492,15 +547,16 @@ func _process(_delta: float) -> void:
 	if boosting != me.boost and me.boost:
 		audio.event("boost")
 	boosting = me.boost
-	if me.hit != impacts:
-		impacts = me.hit
-		audio.event("hit")
 	if me.tile != last_tile:
 		tile_at = race.time + 1
 		last_tile = me.tile
-	audio.tick(me.v*3.6,_controls().gas,me.boost,me.drift)
+	audio.drive(cars, me, view_time, sim.length)
 	fields.signal_text.text = cue
 	fields.hint.text = "ZELLIGE    +6 NITRO" if race.time >= 0 and tile_at > race.time else ("Vise les losanges turquoise !" if race.time > 2 and race.time < 6 else "")
+	var heavy: bool = me.impact != null and me.impact.power >= 0.7 and race.time - me.impact.at < 0.65
+	if heavy:
+		fields.hint.text = "CHOC VIOLENT"
+	fields.hint.modulate = Color("ffbe83") if heavy else CYAN
 	fields.speed.text = "%d KM/H" % roundi(me.v*3.6)
 	fields.time.text = _time(race.time)
 	fields.gauge.size.x = me.charge * 1.8
@@ -521,4 +577,5 @@ func _notification(what: int) -> void:
 			"home": get_tree().quit()
 			"play": _pause_menu()
 			"pause": _hud()
+			"settings": _close_settings()
 			_: _home()

@@ -1,0 +1,209 @@
+// Dynamic geometry uses the same ten-float layout as Mesh. Each frame needs at
+// most one translucent draw (rubber, smoke, fragments) and one additive draw.
+function effectBatch(driver, additive) {
+  const buffer=new Float32Array(512*6*10);
+  let size=0;
+  function vertex(p,u,v,color,alpha,kind) {
+    buffer[size++]=p[0];buffer[size++]=p[1];buffer[size++]=p[2];
+    buffer[size++]=u;buffer[size++]=v;buffer[size++]=alpha;
+    buffer[size++]=color[0];buffer[size++]=color[1];buffer[size++]=color[2];
+    buffer[size++]=kind;
+  }
+  function quad(a,b,c,d,color,alpha,kind) {
+    if(size+60>buffer.length||alpha<.006)return;
+    vertex(a,-1,-1,color,alpha,kind);vertex(b,1,-1,color,alpha,kind);vertex(c,1,1,color,alpha,kind);
+    if(!d)return;
+    vertex(c,1,1,color,alpha,kind);vertex(d,-1,1,color,alpha,kind);vertex(a,-1,-1,color,alpha,kind);
+  }
+  function flush(params) {
+    if(!size)return;
+    const model=driver.upload({data:buffer.subarray(0,size),dynamic:true,additive});
+    driver.draw(model,params);
+    size=0;
+  }
+  return {quad,flush};
+}
+
+function makeEffects(driver) {
+  const solid=effectBatch(driver,false),light=effectBatch(driver,true);
+  const traces=[],smoke=[],debris=[],cars=new Map(),hits=new Map();
+  const sides=[-1,1],gears=[52,88,126,168,210];
+  let now=-Infinity,seed=1,eye,right,up,front;
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
+  const depth=p=>(p[0]-eye[0])*front[0]+(p[1]-eye[1])*front[1]+(p[2]-eye[2])*front[2];
+  const fade=(age,life)=>Math.max(0,1-age/life);
+  function sprite(batch,p,w,h,color,alpha,kind) {
+    const x=mul(right,w),y=mul(up,h),a=sub(p,y),b=add(p,y);
+    batch.quad(sub(a,x),add(a,x),add(b,x),sub(b,x),color,alpha,kind);
+  }
+  function glow(p,w,h,color,alpha) {
+    sprite(light,p,w,h,color,alpha,11);
+  }
+  // A world-space ribbon, presented edge-on to the direction of travel.
+  function streak(tail,tip,width,color,alpha,kind=12) {
+    const side=mul(unit(cross(sub(tip,tail),sub(eye,tip))),width);
+    light.quad(sub(tail,side),add(tail,side),add(tip,side),sub(tip,side),color,alpha,kind);
+  }
+  function reflection(at,x,z,w,h,color,alpha) {
+    light.quad(at(x-w,.024,z-h),at(x+w,.024,z-h),at(x+w,.024,z+h),at(x-w,.024,z+h),color,alpha,11);
+  }
+  function puff(p,track,speed,radius,color,opacity,life) {
+    smoke.push({at:now,p,radius,color,opacity,life,
+      velocity:[track.fx*speed+random()-.5,.7+random()*.8,track.fz*speed+random()-.5]});
+  }
+  function burst(track,at,speed,power,wall,grind=false) {
+    const sparks=grind?2+Math.floor(4*power):6+Math.floor(28*power);
+    const pieces=grind?0:Math.floor(15*power*power);
+    for(let i=0;i<sparks+pieces;i++) {
+      const shard=i>=sparks;
+      const across=(wall?-wall*random():random()*2-1)*(4+power*11);
+      const along=speed*(.35+.6*random())-random()*(grind?11:6);
+      const dy=(1+random()*6)*(grind?.58:.45+.8*power);
+      const y=.36+random()*.37;
+      // Gravity at 18 m/s² keeps short showers legible at racing speeds.
+      const bounce=(dy+Math.sqrt(dy*dy+36*y))/18;
+      debris.push({at,track,shard,y,dy,bounce,along,
+        dx:track.fx*along-track.fz*across,dz:track.fz*along+track.fx*across,
+        life:(shard?.95:grind?.32:.59)*(.57+.43*random()),
+        size:shard?.045+random()*.1:.012+random()*.019,angle:random()*6.28,
+        color:shard?rgb(i%2?'#b0ebff':'#172031'):rgb(i%3?'#ff8612':'#ffe55e')});
+    }
+  }
+  function airborne(bit,age) {
+    const {track:t,shard,size,bounce}=bit;
+    const after=Math.max(age-bounce,0),travel=age-after*.5;
+    const y=after?Math.max(0,after*((18*bounce-bit.dy)*.33-9*after)):bit.y+age*(bit.dy-9*age);
+    const p=[t.x+bit.dx*travel,t.y+.07+bit.along*t.slope*travel+y,t.z+bit.dz*travel];
+    if(depth(p)<1)return;
+    const opacity=Math.min(1,3*fade(age,bit.life));
+    if(shard) {
+      const a=bit.angle+age*19,s=Math.sin(a),c=Math.cos(a);
+      const axis=mul(add(mul(right,c),mul(up,s)),size);
+      const edge=mul(sub(mul(up,c),mul(right,s)),size*Math.cos(1.7*a));
+      solid.quad(sub(p,axis),add(p,axis),add(p,edge),null,bit.color,opacity,10);
+      if(bit.color[2]===1&&s>.83)glow(p,.2,.12,bit.color,opacity*(s-.83)*4);
+    } else {
+      const velocity=[bit.dx,bit.dy-18*age+after*18,bit.dz];
+      const offset=mul(velocity,Math.min(.025,age+.008));
+      streak(sub(p,offset),p,size,bit.color,opacity);
+      glow(p,size*3,size*3,bit.color,.74*opacity);
+    }
+  }
+  function vehicle({c,p,origin,rot}) {
+    const at=(x,y,z)=>transform([x,y,z],rot,origin);
+    const key=c.id??c.slot,hit=c.impact;
+    let state=cars.get(key);
+    if(!state||now-state.time>.25) {
+      state={sample:-Infinity,time:now,pop:-Infinity,damage:-Infinity,gear:0};
+      cars.set(key,state);
+    }
+    // One contact burst per shared event, but each damaged engine smokes.
+    if(hit&&now>=hit.at&&now-hit.at<1.5) {
+      if(!hits.has(hit.id)) {
+        const track=Sim.point(hit.s,hit.x);
+        hits.set(hit.id,{at:hit.at,power:hit.power,track});
+        burst(track,hit.at,c.v,hit.power,hit.kind==='wall'?hit.side:0);
+      }
+      if(hit.power>=.7)state.damage=hit.at;
+    }
+    const throttle=c.gas&&!c.stun&&!c.brake;
+    const old=state.gear;
+    while(state.gear<gears.length&&c.v*3.6>=gears[state.gear])state.gear++;
+    while(state.gear>0&&c.v*3.6<gears[state.gear-1]-10)state.gear--;
+    if(state.gas&&!c.stun&&!c.boost&&c.v>22&&(!throttle||state.gear>old))state.pop=now;
+    const pop=fade(now-state.pop,.115);
+    const sample=now-state.sample>=.049;
+    const slide=c.v>8&&(c.brake||c.drift||c.stun>0);
+    if(!slide)state.wheels=null;
+    if(sample) {
+      state.sample=now;
+      if(c.grind>0) {
+        const side=Math.sign(c.x);
+        burst(Sim.point(c.s,side*Sim.half),now,c.v,c.grind,side,true);
+      }
+      const damage=fade(now-state.damage,1.5);
+      if(damage)puff(at(.35*Math.sin(now*11),.89,-1.24),p,c.v*.69,.92,rgb('#4b5159'),.49*damage,1.08);
+      if(slide) {
+        const wheels=sides.map(side=>{
+          const x=.88*side;
+          puff(at(x,.14,1.55),p,c.v*.49,c.drift?.9:.69,rgb('#dce2e8'),c.drift?.44:.34,.76);
+          return [at(x-.122,.014,1.32),at(x+.122,.014,1.32)];
+        });
+        if(state.wheels&&Math.hypot(...sub(origin,state.origin))<9)
+          traces.push({at:now,before:state.wheels,after:wheels});
+        state.wheels=wheels;state.origin=origin;
+      }
+    }
+    state.time=now;
+    state.gas=throttle;
+    const pulse=.82+.18*Math.sin(49*now+3*c.slot);
+    for(const side of sides) {
+      const x=side*.645;
+      if(c.brake) {
+        const red=rgb('#ff1622');
+        streak(at(0,.702,2.217),at(.87*side,.67,2.217),.024,red,.91,10);
+        glow(at(x,.68,2.25),.53,.22,red,.74);
+        reflection(at,x,2.69,.58,1.07,red,.21);
+      }
+      if(!throttle&&!pop&&!c.boost)continue;
+      if(sample&&throttle&&!c.boost&&!slide)
+        puff(at(x,.285,2.39),p,c.v*.59-2,.31,rgb('#b6cadc'),.19,.33);
+      const flame=c.boost?rgb('#31cfff'):rgb('#ff6b18');
+      const length=c.boost?1.61*pulse:pop*.72;
+      for(const pipe of [.562,.729]) {
+        const nozzle=at(side*pipe,.28,2.29);
+        glow(nozzle,.1,.1,flame,c.boost||pop?.97:.43*pulse);
+        if(length)streak(at(side*pipe,.28,2.29+length),nozzle,.108,flame,.99);
+      }
+      if(length) {
+        glow(at(x,.28,2.57),.46,.32,flame,c.boost?.63:.56*pop);
+        reflection(at,x,2.8,.65,1.27,flame,c.boost?.46*pulse:.26*pop);
+      }
+    }
+  }
+
+  return (nearby,time,params)=>{
+    if(time<now) {
+      traces.length=smoke.length=debris.length=0;
+      cars.clear();hits.clear();seed=1;
+    }
+    now=time;
+    if(time<0)return;
+    eye=params.eye;
+    right=params.view.slice(0,3);up=params.view.slice(3,6);front=params.view.slice(6);
+    for(const car of nearby)vehicle(car);
+    for(const [id,hit] of hits) {
+      const age=now-hit.at;
+      if(age>=1.5)hits.delete(id);
+      if(age<.14) {
+        const size=.47+hit.power*1.4;
+        glow(xyz(hit.track,.59),size,size*.74,rgb('#ff8e22'),fade(age,.14));
+      }
+    }
+    // Oldest first. Caps also hold during four simultaneous pile-ups.
+    for(const [pool,limit,life] of [[traces,144,3],[smoke,112,1.1],[debris,176,1]]) {
+      let n=Math.max(0,pool.length-limit);
+      while(n<pool.length&&now-pool[n].at>=life)n++;
+      if(n)pool.splice(0,n);
+    }
+    for(const mark of traces) {
+      const a=fade(now-mark.at,3);
+      if(depth(mark.after[0][0])<1)continue;
+      for(let i=0;i<2;i++) {
+        const [l,r]=mark.before[i],[nextL,nextR]=mark.after[i];
+        solid.quad(l,r,nextR,nextL,rgb('#070915'),.74*a,8);
+      }
+    }
+    for(const puff of smoke) {
+      const age=now-puff.at;
+      if(age>=puff.life)continue;
+      const p=add(puff.p,mul(puff.velocity,age));
+      const size=puff.radius*(.46+1.54*age/puff.life);
+      const opacity=puff.opacity*fade(age,puff.life)*Sim.clamp((depth(p)-2)*.4,0,1);
+      if(opacity>.01)sprite(solid,p,size,size,puff.color,opacity,9);
+    }
+    for(const bit of debris)if(now-bit.at<bit.life)airborne(bit,now-bit.at);
+    solid.flush(params);
+    light.flush(params);
+  };
+}

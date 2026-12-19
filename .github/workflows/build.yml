@@ -2,8 +2,8 @@ name: ZANQA RUSH test builds
 on:
   workflow_dispatch:
   push:
-    branches: [main, feat/native-godot]
-    paths: ['.github/workflows/build.yml', 'native/**', 'src/**', 'tools/**']
+    branches: [main, 'feat/**']
+    paths: ['.github/workflows/build.yml', 'native/**', 'src/**', 'tools/**', 'tests/**', 'index.html', 'server.mjs']
 permissions:
   contents: read
 jobs:
@@ -43,7 +43,7 @@ jobs:
       - name: Test native client and ENet host
         run: |
           godot --headless --path native --import
-          for suite in sim lan app; do
+          for suite in sim lan app sound effects; do
             timeout 35 godot --headless --path native --script "res://tests/test_$suite.gd"
           done
       - name: Build desktop test packages

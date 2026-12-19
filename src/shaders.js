@@ -67,6 +67,30 @@ uniform float time;
 out vec4 color;
 ${noiseGL}
 void main(){
+  // Transient geometry carries (u, v, opacity) in the normal attribute.
+  // Rubber, smoke and debris use alpha blending. Halos and streaks add light.
+  if(K>=8.) {
+    vec2 uv=N.xy;
+    float a=N.z;
+    vec3 c=C;
+    if(K==8.) {
+      a*=(1.-smoothstep(.7,1.,abs(uv.x)))*(.8+.2*noise(P.xz*24.));
+      a*=.72+.28*smoothstep(.0,.15,abs(abs(uv.x)-.42));
+    } else if(K==9.) {
+      float cloud=noise(uv*3.7+P.xz*.4)*.7+noise(uv*8.6)*.3;
+      a*=1.-smoothstep(.02,1.,dot(uv,uv)+.55*(cloud-.5));
+      c*=.76+.28*cloud+.16*uv.y;
+    } else if(K==11.) {
+      float radial=max(0.,1.-dot(uv,uv));
+      a*=radial*radial;
+    } else if(K==12.) {
+      float t=.5+.5*uv.y;
+      a*=t*(1.-smoothstep(.02,1.,abs(uv.x)));
+      c=mix(c,vec3(1.),.56*t*t);
+    }
+    color=vec4(c,a);
+    return;
+  }
   vec3 delta=eye-P;
   float d=length(delta);
   vec3 v=normalize(delta);

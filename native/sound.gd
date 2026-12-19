@@ -1,152 +1,489 @@
 extends Node
+## Original PCM bank, synthesized once. Godot's mixer handles resampling, stereo
+## position and reflections. Nothing here advances an oscillator on a game tick.
 
-# Procedural mono PCM, baked once. The native audio mixer handles looping,
-# resampling and voice playback, independent of the renderer's frame rate.
 const RATE := 22050
-const GEARS := [52.0, 88.0, 126.0, 168.0, 210.0, 260.0]
+const GEARS := [52.0, 88.0, 126.0, 168.0, 210.0, 260.0] # km/h
+const SHIFT_TIME := 0.115
+const RIVALS := 3
 const NOTES := [329.63, 493.88, 523.25, 659.26, 830.61, 987.77, 1318.51]
+const CUES := {"click": 0.14, "count": 0.27, "go": 0.29, "boost": 0.36, "finish": 0.31}
+const LOOP_FADE := 192 # overlap in samples, not a fade to silence
+
 var _voices := {}
+var _bank := {}
+var _buses: Array[StringName] = []
+var _pan := {}
+var _tunnel := AudioEffectReverb.new()
+var _engine_bus: StringName
+var _effects_bus: StringName
+var _engine_level := 1.0
+var _effects_level := 1.0
 var _muted := false
-var _suspended := false
+var _paused := false
+var _unfocused := false
 var _running := false
-var _gear := 0
-var _cut := 0.0
-var _impact_delay := 0.0
-var _speed := 0.0
 var _gas := false
-var _boost := false
-var _drift := false
+var _gear := 0
+var _rival_gears := [0, 0, 0]
+var _cut := 0.0
+var _blip := 0.0
+var _duck := 0.0
+var _blend := 0.0
+var _last_time := -INF
+var _seen: Array[int] = []
+var _next_hit := [-INF, -INF]
+
+
+# Each instance owns its submix. Master and any recording effects are untouched.
+func _bus(label: String, send: StringName, spatial := false) -> StringName:
+	var key := StringName("ZR%s/%s" % [get_instance_id(), label])
+	var index := AudioServer.bus_count
+	AudioServer.add_bus()
+	AudioServer.set_bus_name(index, key)
+	AudioServer.set_bus_send(index, send)
+	_buses.append(key)
+	if spatial:
+		_pan[label] = AudioEffectPanner.new()
+		AudioServer.add_bus_effect(index, _pan[label])
+	return key
+
+
+func _player(key: String, bus: StringName, source := "") -> void:
+	var player := AudioStreamPlayer.new()
+	player.stream = _bank[source if source != "" else key]
+	player.volume_db = -80.0
+	player.bus = bus
+	add_child(player)
+	_voices[key] = player
+
 
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
-	_bake("engine", 1.0, true)
-	_bake("wind", 1.0, true)
-	_bake("tyre", 1.0, true)
-	_bake("click", 0.08)
-	_bake("count", 0.30)
-	_bake("go", 0.50)
-	_bake("boost", 0.74)
-	_bake("hit", 0.31)
-	_bake("finish", 1.28)
+	var output := _bus("race", &"Master")
+	_tunnel.predelay_msec = 34.0
+	_tunnel.room_size = 0.68
+	_tunnel.damping = 0.46
+	_tunnel.hipass = 0.22
+	_tunnel.dry = 1.0
+	_tunnel.wet = 0.0
+	var limiter := AudioEffectHardLimiter.new()
+	limiter.ceiling_db = -1.5
+	limiter.release = 0.12
+	AudioServer.add_bus_effect(AudioServer.get_bus_index(output), _tunnel)
+	AudioServer.add_bus_effect(AudioServer.get_bus_index(output), limiter)
+	_engine_bus = _bus("motors", output)
+	_effects_bus = _bus("effects", output)
+	set_levels(_engine_level, _effects_level)
 
-func _bake(key: String, duration: float, loop := false) -> void:
+	for key: String in ["engine", "intake", "wind", "road", "tyre", "kerb", "scrape", "turbo"]:
+		_bank[key] = _synthesize(key, 1.0, true)
+	var durations := {"click": 0.08, "count": 0.30, "go": 0.50, "boost": 0.74, "finish": 1.28, "shift": 0.18}
+	for key: String in durations:
+		_bank[key] = _synthesize(key, durations[key])
+	for wall in [false, true]:
+		for severe in [false, true]:
+			_bank[_crash_key(wall, severe)] = _crash(wall, severe)
+
+	for key: String in ["engine", "intake", "shift"]:
+		_player(key, _engine_bus)
+	for key: String in ["wind", "road", "tyre", "turbo"] + CUES.keys():
+		_player(key, _effects_bus)
+	var side := _bus("edge", _effects_bus, true)
+	_player("kerb", side)
+	_player("scrape", side)
+	for key: String in ["hit", "near_hit"]:
+		_player(key, _bus(key, _effects_bus, true), "car")
+	for i in RIVALS:
+		var key := "rival%d" % i
+		_player(key, _bus(key, _engine_bus, true), "engine")
+		var wheels := _bus(key + "_fx", _effects_bus, true)
+		_player(key + "_tyre", wheels, "tyre")
+		_player(key + "_scrape", wheels, "scrape")
+
+
+func _exit_tree() -> void:
+	_buses.reverse()
+	for bus in _buses:
+		var index := AudioServer.get_bus_index(bus)
+		if index > 0:
+			AudioServer.remove_bus(index)
+	_buses.clear()
+
+
+func _wav(samples: PackedFloat32Array, loop := false, wide := false) -> AudioStreamWAV:
+	var frames := samples.size()
+	if loop:
+		frames -= LOOP_FADE
+		for i in LOOP_FADE:
+			samples[i] = lerpf(samples[frames + i], samples[i], smoothstep(0.0, LOOP_FADE, i))
+	var peak := 0.0001
+	for sample: float in samples:
+		peak = maxf(peak, absf(sample))
+	var gain := 30500.0 / peak
 	var pcm := PackedByteArray()
-	var frames := int(RATE * duration)
-	pcm.resize(frames * 2)
-	var random := RandomNumberGenerator.new()
-	random.seed = 1583
-	var low := 0.0
+	var stride := 4 if wide else 2
+	pcm.resize(frames * stride)
 	for i in frames:
+		pcm.encode_s16(i * stride, int(gain * samples[i]))
+		if wide:
+			# Decorrelate the two sides of broadband wind and rolling noise.
+			pcm.encode_s16(i * stride + 2, int(gain * samples[(i + 7919) % frames]))
+	var wav := AudioStreamWAV.new()
+	wav.mix_rate = RATE
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.stereo = wide
+	wav.data = pcm
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_end = frames
+	return wav
+
+
+func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
+	var samples := PackedFloat32Array()
+	samples.resize(int(RATE * duration) + (LOOP_FADE if loop else 0))
+	var random := RandomNumberGenerator.new()
+	random.seed = key.hash()
+	var bass := 0.0
+	var mid := 0.0
+	var air := 0.0
+	for i in samples.size():
 		var t := float(i) / RATE
+		var noise := random.randf_range(-1.0, 1.0)
+		bass = lerpf(bass, noise, 0.031)
+		mid = lerpf(mid, noise, 0.21)
+		air = lerpf(air, noise, 0.62)
 		var sample := 0.0
 		match key:
-			"engine":
-				var p := TAU * 60.0 * t + 0.06 * sin(TAU * 6.0 * t)
-				sample = 0.42 * sin(p) + 0.27 * sin(2.0*p) + 0.14 * sin(3.0*p)
-				sample += 0.1 * sin(5.0*p) + 0.13 * sin(TAU * 91.0 * t)
+			"engine", "intake":
+				# Firing order at 3000 rpm. Half and quarter orders give each of
+				# the four pressure pulses a slightly different shape and weight.
+				var p := TAU * 100.0 * t + 0.12 * sin(TAU * 7.0 * t) + 0.06 * sin(TAU * 13.0 * t)
+				var pulse := 0.9 + 0.18 * sin(p * 0.5) + 0.12 * cos(p * 0.25)
+				if key == "engine":
+					sample = sin(p) + 0.52 * sin(2.0 * p - 0.8) + 0.29 * sin(3.0 * p + 0.5)
+					sample += 0.26 * sin(0.5 * p) + 0.18 * sin(1.5 * p) + 0.18 * sin(5.0 * p)
+					sample = tanh(sample * pulse + 0.55 * bass)
+				else:
+					sample = 0.36 * sin(4.0 * p) + 0.24 * sin(6.0 * p) + 0.19 * sin(9.0 * p)
+					sample += 0.16 * sin(7.5 * p + 0.6) + 0.8 * (mid - bass)
+					sample *= pulse * (0.76 + 0.35 * cos(p))
+			"road":
+				sample = 1.9 * bass + 0.38 * mid + 0.12 * air
+				sample *= 0.93 + 0.13 * sin(TAU * 13.0 * t) + 0.08 * sin(TAU * 37.0 * t)
 			"wind":
-				low = lerpf(low, random.randf_range(-1.0, 1.0), 0.17)
-				sample = low
+				sample = (mid - bass + 0.24 * air) * (0.88 + 0.12 * sin(TAU * 3.0 * t))
+			"turbo":
+				sample = air - mid + 0.10 * sin(TAU * 1820.0 * t + 0.7 * sin(TAU * 14.0 * t))
 			"tyre":
-				sample = 0.35 * sin(TAU * 1190.0 * t + 6.0 * sin(TAU * 19.0 * t))
-				sample += 0.20 * sin(TAU * 1531.0 * t) + random.randf_range(-0.4, 0.4)
-			"click": sample = 0.4 * sin(TAU * (700.0 - 1350.0*t) * t)
-			"count": sample = 0.58 * sin(TAU * 622.0 * t)
-			"go": sample = 0.45 * sin(TAU * 1244.0 * t) + 0.32 * sin(TAU * 622.0 * t)
-			"hit": sample = 0.58 * sin(TAU * (154.0 - 184.0*t) * t) + random.randf_range(-0.4, 0.4)
+				var squeal := TAU * 995.0 * t + 6.8 * sin(TAU * 13.0 * t) + 0.7 * sin(TAU * 51.0 * t)
+				sample = (0.32 + bass) * sin(squeal) + 0.18 * sin(TAU * 1371.0 * t + sin(squeal))
+				sample += 0.68 * (air - bass)
+			"kerb":
+				var since := fmod(t * 12.0, 1.0)
+				sample = exp(-6.5 * since) * (sin(TAU * (11.0 - 4.0 * since) * since) + 1.6 * mid)
+			"scrape":
+				sample = mid + 0.8 * air + 0.18 * sin(TAU * 1750.0 * t + 4.5 * sin(TAU * 23.0 * t))
+				sample *= 0.73 + 0.24 * sin(TAU * 31.0 * t) + bass
+			"shift":
+				sample = 0.47 * sin(TAU * (158.0 - 430.0 * t) * t) + mid + 0.31 * air
+				sample += 0.56 * sin(TAU * 94.0 * t) * exp(-85.0 * absf(t - 0.058))
+			"click": sample = sin(TAU * (700.0 - 1350.0 * t) * t)
+			"count": sample = sin(TAU * 622.0 * t)
+			"go": sample = sin(TAU * 1244.0 * t) + 0.7 * sin(TAU * 622.0 * t)
 			"boost":
-				low = lerpf(low, random.randf_range(-1.0, 1.0), 0.24 + t * 0.73)
-				sample = 0.8 * low + 0.17 * sin(TAU * (110.0 + 390.0*t) * t)
+				sample = 1.6 * lerpf(mid, air, t) + 0.26 * sin(TAU * (110.0 + 390.0 * t) * t)
 			"finish":
 				for n in NOTES.size():
 					var elapsed := t - n * 0.09
 					if elapsed >= 0.0:
 						sample += 0.40 * sin(TAU * NOTES[n] * elapsed) * exp(-6.4 * elapsed)
-		if not loop and key != "finish":
-			sample *= minf(1.0, t * 220.0) * exp(-5.2 * t / duration)
-		elif key != "engine":
-			sample *= minf(1.0, minf(t, duration - t) * 160.0)
-		pcm.encode_s16(i * 2, int(clampf(sample, -1.0, 1.0) * 32767.0))
-	var wav := AudioStreamWAV.new()
-	wav.mix_rate = RATE
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.data = pcm
-	if loop:
-		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		wav.loop_end = frames
-	var player := AudioStreamPlayer.new()
-	player.stream = wav
-	player.volume_db = -80.0 if loop else -9.0
-	add_child(player)
-	_voices[key] = player
+		if not loop:
+			sample *= minf(1.0, minf(t, duration - t) * 220.0)
+			if key != "finish":
+				sample *= exp(-4.4 * t / duration)
+		samples[i] = sample
+	return _wav(samples, loop, key == "road" or key == "wind")
 
-func tick(speed_kmh: float, gas: bool, boost: bool, drift: bool) -> void:
-	_speed = clampf(speed_kmh, 0.0, 260.0)
-	_gas = gas
-	_boost = boost
-	_drift = drift
-	_running = true
-	while _gear < GEARS.size() - 1 and _speed >= GEARS[_gear]:
-		_gear += 1
-		_cut = 0.115
-	while _gear > 0 and _speed < GEARS[_gear - 1] - 10.0:
-		_gear -= 1
 
-func _mix(key: String, pitch: float, level: float, blend: float) -> void:
+func _crash_key(wall: bool, severe: bool) -> String:
+	return ("wall" if wall else "car") + ("_glass" if severe else "")
+
+
+func _crash(wall: bool, severe: bool) -> AudioStreamWAV:
+	var samples := PackedFloat32Array()
+	samples.resize(int(RATE * (0.82 if severe else 0.49)))
+	var random := RandomNumberGenerator.new()
+	random.seed = 541 if wall else 587
+	# Suspension bottoms out. The body flexes at a lower frequency than the initial snap.
+	var low := 0.0
+	for i in samples.size():
+		var t := float(i) / RATE
+		low = lerpf(low, random.randf_range(-1.0, 1.0), 0.075)
+		var phase := TAU * ((52.0 if wall else 65.0) * t + 3.7 * (1.0 - exp(-32.0 * t)))
+		samples[i] = (sin(phase) + 0.35 * sin(2.0 * phase) + 1.2 * low) * exp(-13.0 * t)
+	# Short, dense stone chatter vs. successive buckles and ringing sheet metal.
+	# Severe hits add a delayed, spreading shower of much smaller glass transients.
+	for n in (54 if severe else 14):
+		var glass := n >= 14
+		var delay := random.randf_range(0.065, 0.60) if glass else n * (0.011 if wall else 0.016)
+		var freq := random.randf_range(2840.0, 7140.0) if glass else random.randf_range(285.0, 1120.0)
+		var level := 0.48 * exp(-3.2 * delay) if glass else 1.35 * exp(-10.0 * delay)
+		var decay := 54.0 if glass else (90.0 if wall else 41.0)
+		var start := int(delay * RATE)
+		for i in mini(samples.size() - start, int(6.0 * RATE / decay)):
+			var t := float(i) / RATE
+			var noise := random.randf_range(-1.0, 1.0)
+			var ring := sin(TAU * freq * t) * (0.88 if glass else 0.15 if wall else 0.46)
+			var crack := noise * (0.38 if glass else 1.0) * exp(-65.0 * t)
+			samples[start + i] += (ring + crack) * level * exp(-decay * t)
+	for i in samples.size():
+		samples[i] = tanh(samples[i]) * minf(1.0, i / 14.0)
+	return _wav(samples)
+
+
+func set_levels(engine: float, effects: float) -> void:
+	_engine_level = clampf(engine, 0.0, 1.0)
+	_effects_level = clampf(effects, 0.0, 1.0)
+	if not _buses.is_empty():
+		AudioServer.set_bus_volume_linear(AudioServer.get_bus_index(_engine_bus), _engine_level)
+		AudioServer.set_bus_volume_linear(AudioServer.get_bus_index(_effects_bus), _effects_level)
+
+
+func _mix(key: String, pitch: float, level: float) -> void:
 	var player: AudioStreamPlayer = _voices[key]
-	if not _running or _muted or _suspended:
-		level = 0.0
 	if not player.playing:
-		if level <= 0.0:
+		if level <= 0.0004:
 			return
 		player.pitch_scale = pitch
-		player.play()
-	player.pitch_scale = lerpf(player.pitch_scale, pitch, blend)
-	var amplitude := lerpf(db_to_linear(player.volume_db), level, blend)
-	if amplitude < 0.0004 and level == 0.0:
-		player.stop()
 		player.volume_db = -80.0
-	else:
-		player.volume_db = linear_to_db(maxf(amplitude, 0.0001))
+		player.play()
+	player.pitch_scale = lerpf(player.pitch_scale, pitch, _blend)
+	player.volume_linear = lerpf(player.volume_linear, level, _blend)
+	if player.volume_linear < 0.0004:
+		player.stop()
 
-func _process(delta: float) -> void:
-	_impact_delay = maxf(0.0, _impact_delay - delta)
-	_cut = maxf(0.0, _cut - delta)
-	var rev: float = _speed / GEARS[_gear]
-	var load_factor := 1.2 if _boost else (1.0 if _gas else 0.32)
-	if _cut > 0.0:
-		load_factor = 0.2
-	var blend := 1.0 - exp(-22.0 * delta)
-	var hz := 32.0 + 131.0 * rev + 12.0 * load_factor + (9.0 if _drift else 0.0)
-	_mix("engine", hz / 60.0, 0.072 + 0.06*rev + 0.11*load_factor, blend)
-	_mix("wind", 0.7 + _speed*0.003, 0.13*pow(_speed/250.0, 1.6) + (0.11 if _boost else 0.0), blend)
-	_mix("tyre", 0.80 + _speed*0.0015, 0.17 * minf(1.0, _speed/85.0) if _drift else 0.0, blend)
+
+func _play(key: String, level: float, pitch := 1.0) -> void:
+	var player: AudioStreamPlayer = _voices[key]
+	player.volume_linear = level
+	player.pitch_scale = pitch
+	player.play()
+
+
+func event(name: String) -> void:
+	if not (_muted or _paused or _unfocused) and CUES.has(name) and _voices.has(name):
+		_play(name, CUES[name])
+
+
+func _gear_for(speed: float, current: int) -> int:
+	while current < GEARS.size() - 1 and speed >= GEARS[current]:
+		current += 1
+	while current > 0 and speed < GEARS[current - 1] - 10.0:
+		current -= 1
+	return current
+
+
+# x is across the road, y is the shortest signed distance along the circuit.
+func _offset(source: Dictionary, me: Dictionary, length: float) -> Vector2:
+	return Vector2(source.x - me.x, wrapf(source.s - me.s, -0.5 * length, 0.5 * length))
+
+
+func _pan_for(offset: Vector2) -> float:
+	return 0.84 * offset.x / sqrt(3.0 + offset.x * offset.x + 0.16 * offset.y * offset.y)
+
+
+func _doppler(offset: Vector2, source: Dictionary, me: Dictionary) -> float:
+	var relative := Vector2(me.get("vx", 0.0) - source.get("vx", 0.0), me.v - source.v)
+	var closing := offset.dot(relative) / maxf(3.5, offset.length())
+	return clampf(343.0 / (343.0 - closing), 0.85, 1.17)
+
+
+func _falloff(distance: float) -> float:
+	return (1.0 - smoothstep(38.0, 74.0, distance)) / (1.0 + distance * 0.08)
+
+
+func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> void:
+	if car.get("impact") == null:
+		return
+	var hit: Dictionary = car.impact
+	if hit.id in _seen or hit.at > time or time - hit.at > 0.25:
+		return
+	# Consume even out-of-range and muted contacts. A snapshot may repeat for
+	# seconds, and both drivers in a collision carry the same incident id.
+	_seen.append(hit.id)
+	if _seen.size() > 32:
+		_seen.pop_front()
+	if _muted or _paused or _unfocused:
+		return
+	var local: bool = car.id == me.id
+	var lane := 0 if local else 1
+	if time < _next_hit[lane]:
+		return
+	var power := clampf(hit.power, 0.0, 1.0)
+	var key := "hit" if local else "near_hit"
+	var pan: float = hit.side * (0.62 if hit.end == 0 else 0.40)
+	var level := 0.20 + power * 0.60
+	var pitch := 1.20 - power * 0.36 + (int(hit.id) % 5 - 2) * 0.022
+	if not local:
+		var offset := _offset(hit, me, length)
+		level *= 0.72 * _falloff(offset.length())
+		if level < 0.012:
+			return
+		pan = _pan_for(offset)
+		pitch *= _doppler(offset, car, me)
+	else:
+		_duck = power * 0.62
+		if hit.end < 0:
+			pitch *= 0.92
+	_next_hit[lane] = time + 0.15
+	_pan[key].pan = pan
+	_voices[key].stream = _bank[_crash_key(hit.kind == "wall", power >= 0.70)]
+	_play(key, level, pitch)
+
+
+func _slip(car: Dictionary) -> float:
+	var skid := maxf(float(car.drift), minf(1.0, absf(car.get("yawKick", 0.0)) * 3.0))
+	return maxf(skid, 0.52 if car.get("brake", false) else 0.0) * smoothstep(1.5, 18.0, car.v)
+
+
+func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2) -> void:
+	var key := "rival%d" % index
+	var pan := lerpf(_pan[key].pan, _pan_for(offset), _blend)
+	_pan[key].pan = pan
+	_pan[key + "_fx"].pan = pan
+	var speed := clampf(car.v * 3.6, 0.0, 260.0)
+	_rival_gears[index] = _gear_for(speed, _rival_gears[index])
+	var rev: float = speed / GEARS[_rival_gears[index]]
+	var load_factor := 1.2 if car.boost else (1.0 if car.get("gas", false) else 0.27)
+	var gain := _falloff(offset.length()) * (1.0 - _duck)
+	var doppler := _doppler(offset, car, me)
+	var pitch: float = (0.32 + 1.69 * rev + 0.12 * load_factor) * (0.91 + car.slot * 0.06)
+	_mix(key, pitch * doppler, gain * (0.065 + 0.07 * rev + 0.085 * load_factor))
+	_mix(key + "_tyre", doppler * (0.81 + speed * 0.0012), gain * 0.17 * _slip(car))
+	_mix(key + "_scrape", doppler * (0.70 + speed * 0.002), gain * 0.24 * car.get("grind", 0.0))
+
+
+func drive(cars: Array, me: Dictionary, race_time: float, length: float) -> void:
+	if race_time < _last_time:
+		return
+	_last_time = race_time
+	# Render time smooths gain even between consecutive 20 Hz LAN snapshots.
+	var dt := get_process_delta_time()
+	if dt <= 0.0:
+		dt = 1.0 / 60.0
+	_blend = 1.0 - exp(-21.0 * dt)
+	_duck = maxf(0.0, _duck - dt * 2.1)
+	_impact(me, me, race_time, length)
+	for car: Dictionary in cars:
+		if car.id != me.id:
+			_impact(car, me, race_time, length)
+	if _muted or _paused or _unfocused:
+		return
+
+	var s := fposmod(me.s, length)
+	var gallery := smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s))
+	_tunnel.wet = lerpf(_tunnel.wet, 0.40 * gallery, _blend)
+	var speed := clampf(me.v * 3.6, 0.0, 260.0)
+	var gas: bool = me.get("gas", false) or me.boost
+	var previous := _gear
+	_gear = _gear_for(speed, _gear)
+	_cut = maxf(0.0, _cut - dt)
+	_blip = maxf(0.0, _blip - dt)
+	if _running and _gear > previous:
+		_cut = SHIFT_TIME
+		if gas:
+			_play("shift", 0.25, 0.90 + 0.04 * _gear)
+	elif _running and _gear < previous:
+		_blip = 0.13
+	if _running and _gas and not gas and me.v > 22.0 and not _voices.shift.playing:
+		_play("shift", 0.16, 1.30)
+	_running = true
+	_gas = gas
+
+	var rev: float = speed / GEARS[_gear]
+	var load_factor := 1.22 if me.boost else (1.0 if gas else 0.17)
+	if _cut > 0.0 or me.get("stun", 0.0) > 0.0:
+		load_factor = 0.07
+	var pitch := 0.31 + 1.69 * rev + 0.14 * load_factor + 1.1 * _blip + (0.12 if me.drift else 0.0)
+	var body := 1.0 - _duck
+	_mix("engine", pitch, body * (0.105 + 0.085 * rev + 0.13 * load_factor))
+	_mix("intake", pitch, body * (0.035 + 0.16 * load_factor) * (0.55 + 0.71 * rev))
+	var roll := speed / 250.0
+	_mix("wind", 0.73 + 0.54 * roll, body * (0.24 * pow(roll, 1.6) + (0.07 if me.boost else 0.0)))
+	_mix("road", 0.51 + 0.98 * roll, body * 0.22 * sqrt(roll))
+	_mix("turbo", 0.73 + 0.55 * roll, 0.18 if me.boost else 0.0)
+	_mix("tyre", (0.86 if me.drift else 0.68) + 0.39 * roll, 0.28 * _slip(me))
+	_pan.edge.pan = lerpf(_pan.edge.pan, 0.61 * signf(me.x), _blend)
+	var kerb := smoothstep(6.88, 7.48, absf(me.x)) * smoothstep(2.0, 15.0, me.v)
+	# Twelve bumps per PCM loop, one bump per red/white slab in the scenery.
+	_mix("kerb", maxf(0.30, me.v * 640.0 / (12.0 * length)), 0.28 * kerb)
+	_mix("scrape", 0.68 + 0.58 * roll, 0.38 * me.get("grind", 0.0))
+
+	var audible := 0
+	for car: Dictionary in cars:
+		if car.id == me.id or car.finish != null:
+			continue
+		var offset := _offset(car, me, length)
+		if offset.length_squared() >= 74.0 * 74.0:
+			continue
+		# Stable slots survive a peer disconnect and array reordering.
+		var index := posmod(car.slot - me.slot, RIVALS + 1) - 1
+		if index >= 0:
+			audible |= 1 << index
+			_rival(index, car, me, offset)
+	for i in RIVALS:
+		if audible & (1 << i) == 0:
+			var key := "rival%d" % i
+			_mix(key, 1.0, 0.0)
+			_mix(key + "_tyre", 1.0, 0.0)
+			_mix(key + "_scrape", 1.0, 0.0)
+
 
 func stop_engine() -> void:
 	_running = false
+	_gas = false
 	_cut = 0.0
+	_blip = 0.0
+	_duck = 0.0
 	_gear = 0
+	_rival_gears.fill(0)
+	_tunnel.wet = 0.0
+	for key: String in _voices:
+		if key != "click" and key != "finish":
+			_voices[key].stop()
 
-func event(name: String) -> void:
-	if _muted or _suspended or name not in ["go", "count", "boost", "finish", "hit", "click"] or not _voices.has(name):
-		return
-	if name == "hit":
-		if _impact_delay > 0.0:
-			return
-		_impact_delay = 0.22
-	_voices[name].play()
+
+func reset_race() -> void:
+	stop_engine()
+	_seen.clear()
+	_last_time = -INF
+	_next_hit.fill(-INF)
+	for panner: AudioEffectPanner in _pan.values():
+		panner.pan = 0.0
+	if _voices.has("finish"):
+		_voices.finish.stop()
+
+
+func _silence() -> void:
+	stop_engine()
+	for player: AudioStreamPlayer in _voices.values():
+		player.stop()
+
 
 func mute(value: bool) -> void:
 	_muted = value
 	if value:
-		for player in _voices.values():
-			player.stop()
+		_silence()
+
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
-		_suspended = true
-		stop_engine()
-		for voice: AudioStreamPlayer in _voices.values():
-			voice.stop()
-	elif what == NOTIFICATION_APPLICATION_RESUMED or what == NOTIFICATION_APPLICATION_FOCUS_IN:
-		_suspended = false
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED: _paused = true
+		NOTIFICATION_APPLICATION_RESUMED: _paused = false
+		NOTIFICATION_APPLICATION_FOCUS_OUT: _unfocused = true
+		NOTIFICATION_APPLICATION_FOCUS_IN: _unfocused = false
+		_: return
+	if _paused or _unfocused:
+		_silence()

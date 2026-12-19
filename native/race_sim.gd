@@ -14,6 +14,8 @@ const SECTORS := [
 	[0.594, "La médina"], [0.816, "Le port"]
 ]
 const TILE_ROWS := [0.115, 0.245, 0.32, 0.46, 0.533, 0.651, 0.777, 0.906]
+const CAR_WIDTH := 1.93
+const CAR_LENGTH := 4.0
 
 var colors: Array = ["#ff5526", "#00dad0", "#ffd238", "#3869ff", "#cf46ff", "#ecf4ff"]
 var laps: int = 2
@@ -113,10 +115,12 @@ func create(players: Array) -> Dictionary:
 			"id": p.id, "name": p.name, "color": p.color, "bot": p.get("bot", false),
 			"slot": i, "s": -8.0 - 6.0 * (i >> 1), "x": 2.35 if i % 2 else -2.35,
 			"v": 0.0, "vx": 0.0, "turn": 0.0, "charge": 42.0,
-			"boost": false, "drift": false, "wall": 0.0, "hit": 0, "tile": -1,
-			"spark": 0.0, "finish": null, "lapTime": 0.0, "split": 0.0
+			"gas": false, "brake": false, "boost": false, "drift": false,
+			"wall": 0.0, "hit": 0, "grind": 0.0, "impact": null, "touching": 0,
+			"yawKick": 0.0, "stun": 0.0, "tile": -1, "spark": 0.0,
+			"finish": null, "lapTime": 0.0, "split": 0.0
 		})
-	return {"time": -3.0, "phase": "countdown", "cars": cars}
+	return {"time": -3.0, "phase": "countdown", "impactSeq": 0, "cars": cars}
 
 
 func _bot_input(c: Dictionary) -> Dictionary:
@@ -130,37 +134,79 @@ func _bot_input(c: Dictionary) -> Dictionary:
 	}
 
 
-func _drive(c: Dictionary, controls: Dictionary, dt: float, t: float) -> void:
+func _impact(state: Dictionary, c: Dictionary, kind: String, power: float,
+		side: int, end: int, s: float, x: float, kick: int) -> void:
+	c.hit += 1
+	c.impact = {
+		"id": state.impactSeq, "at": state.time, "kind": kind, "power": power,
+		"side": side, "end": end, "s": s, "x": x
+	}
+	# Positive yaw points left. Leave the brake available while the tyres regain grip.
+	c.yawKick = kick * (0.22 + 0.6 * power) * power
+	if power >= 0.7:
+		c.stun = maxf(c.stun, power - 0.5)
+		c.boost = false
+		c.drift = false
+
+
+func _wall(state: Dictionary, c: Dictionary, dt: float) -> void:
+	var side := int(signf(c.x))
+	var normal: float = side * c.vx
+	if normal > 1.0 and c.wall == 0.0 and c.grind == 0.0:
+		var power := minf(1.0, normal / 16.0)
+		state.impactSeq += 1
+		_impact(state, c, "wall", power, side, 0, c.s, side * half, side)
+		c.wall = 0.42
+		c.v *= 1.0 - power * (0.14 + 0.36 * power)
+		c.vx = -side * normal * 0.45
+	else:
+		# A sustained scrape costs speed continuously, without firing new impacts.
+		c.grind = minf(1.0, c.v / 32.0)
+		c.v *= maxf(0.0, 1.0 - 0.32 * dt)
+		c.vx = 0.0
+
+
+func _drive(state: Dictionary, c: Dictionary, controls: Dictionary, dt: float) -> void:
 	var old: float = c.s
 	var k := curve(old + 3.0)
 	var steer := clampf(controls.get("steer", 0.0), -1.0, 1.0)
-	var gas: bool = controls.get("gas", false)
-	var brake: bool = controls.get("brake", false)
-	c.turn = lerpf(c.turn, steer, 1 - exp(-dt * 9))
+	c.gas = controls.get("gas", false)
+	c.brake = controls.get("brake", false)
+	c.stun = maxf(0.0, c.stun - dt)
+	c.yawKick *= exp(-dt * 4.0)
+	if absf(c.yawKick) < 0.001:
+		c.yawKick = 0.0
+	var ready: bool = c.stun == 0.0
+	c.turn = lerpf(c.turn, steer if ready else steer * 0.25, 1 - exp(-dt * 9))
 	c.wall = maxf(0, c.wall - dt)
 	c.spark = maxf(0, c.spark - dt)
-	c.drift = controls.get("drift", false) and absf(c.turn) > 0.27 and c.v > 15
-	c.boost = controls.get("nitro", false) and c.charge > (0 if c.boost else 2) and c.v > 7 and not brake
+	c.drift = ready and controls.get("drift", false) and absf(c.turn) > 0.27 and c.v > 15
+	c.boost = ready and controls.get("nitro", false) and c.charge > (0 if c.boost else 2) and c.v > 7 and not c.brake
 	var charging := -32.0 if c.boost else (20.0 if c.drift else 1.6)
 	c.charge = clampf(c.charge + dt * charging, 0, 100)
+	var gas: bool = c.gas and ready
 	var acc := 22.0 if c.boost else (13.0 - 7.0 * minf(c.v / 51.0, 1.0) if gas else 0.0)
-	var drag := 31.0 if brake else (1.2 if gas or c.boost else 6.0)
+	var drag := 31.0 if c.brake else (1.2 if gas or c.boost else 6.0)
 	drag += 0.00165 * c.v * c.v + (4.0 if c.drift else 0.0) + absf(k) * c.v * c.v * 0.095
 	var cap := 68.0 if c.boost else maxf(51.0, c.v - 10.0 * dt)
 	c.v = clampf(c.v + (acc - drag) * dt, 0.0, cap)
 	var lateral: float = c.turn * (18 if c.drift else 13) - clampf(k * c.v * c.v * 0.17, -15, 15)
 	lateral *= minf(1.0, c.v / 16.0)
 	c.vx = lerpf(c.vx, lateral, 1 - exp(-dt * (3.1 if c.drift else 6.5)))
-	c.x += c.vx * dt
 	var edge := half - 1.05
-	if absf(c.x) > edge:
-		c.x = signf(c.x) * edge
-		if c.wall <= 0:
-			c.v *= 0.71
-			c.hit += 1
-			c.wall = 0.42
-		c.vx = -signf(c.x) * maxf(3.0, absf(c.vx) * 0.56)
-	c.s += c.v * dt * (1 - 0.042 * absf(c.turn)) * clampf(1 + k * c.x * 0.55, 0.93, 1.07)
+	var next: float = c.x + c.vx * dt
+	c.x = clampf(next, -edge, edge)
+	var travel := dt * (1 - 0.042 * absf(c.turn)) * clampf(1 + k * c.x * 0.55, 0.93, 1.07)
+	if next != c.x:
+		# Split the step at the wall so sparks stay where contact actually began.
+		var before := travel * clampf(1.0 - absf((next - c.x) / (c.vx * dt)), 0.0, 1.0)
+		c.s += c.v * before
+		if c.s < laps * length:
+			_wall(state, c, dt)
+		c.s += c.v * (travel - before)
+	else:
+		c.grind = 0.0
+		c.s += c.v * travel
 	var lap := floori(c.s / length)
 	for i in range(tiles.size()):
 		var tile := tiles[i]
@@ -171,15 +217,72 @@ func _drive(c: Dictionary, controls: Dictionary, dt: float, t: float) -> void:
 			c.spark = 0.34
 	# Interpolate the crossing time so tight finishes don't tie at the fixed timestep.
 	if lap > 0 and lap > floori(old / length):
-		var crossed: float = t - dt * (c.s - lap * length) / (c.s - old)
+		var crossed: float = state.time - dt * (c.s - lap * length) / (c.s - old)
 		c.lapTime = crossed - c.split
 		c.split = crossed
 		if lap >= laps:
 			c.finish = crossed
+			c.gas = false
+			c.brake = false
 			c.boost = false
 			c.drift = false
 			c.v = 0.0
 			c.vx = 0.0
+			c.grind = 0.0
+			c.yawKick = 0.0
+			c.stun = 0.0
+			c.wall = 0.0
+
+
+func _contact(state: Dictionary, a: Dictionary, b: Dictionary, dt: float) -> void:
+	# A lapped car still occupies the same road. Slots survive a peer leaving.
+	var ds := fposmod(b.s - a.s + length / 2, length) - length / 2
+	var dx: float = b.x - a.x
+	var gap_s := absf(ds) - CAR_LENGTH
+	var gap_x := absf(dx) - CAR_WIDTH
+	var bit: int = 1 << b.slot
+	if gap_s > 0.3 or gap_x > 0.3:
+		a.touching &= ~bit
+	if gap_s >= 0.0 or gap_x >= 0.0:
+		return
+	# Use the incoming trajectories to distinguish a fast corner hit from a sideswipe.
+	var dir := 1 if dx > 0.0 else -1
+	var along: float = signf(ds) * (a.v - b.v)
+	var across: float = dir * (a.vx - b.vx)
+	var end := int(signf(ds)) if gap_s + dt * along > gap_x + dt * across else 0
+	var side := 0 if end != 0 and absf(dx) < 0.12 else dir
+	var closing := along if end != 0 else across
+	var power := 0.0
+	if closing > 1.0 and (a.touching & bit) == 0:
+		a.touching |= bit
+		power = minf(1.0, closing / (28.0 if end != 0 else 21.0))
+		var kick := side if side != 0 else -end
+		var rewind := minf(dt, -(gap_s if end != 0 else gap_x) / closing)
+		var s: float = a.s + ds / 2 - (a.v + b.v) * rewind / 2
+		var x: float = (a.x + b.x - (a.vx + b.vx) * rewind) / 2
+		state.impactSeq += 1
+		_impact(state, a, "car", power, side, end, s, x, kick)
+		_impact(state, b, "car", power, -side, -end, s, x, -kick)
+		if end != 0:
+			a.vx -= kick * power * 5.0
+			b.vx += kick * power * 5.0
+	if end != 0:
+		# Transfer momentum without shifting either car across a tile or finish line.
+		var impulse := end * maxf(0.0, closing) * 0.58
+		a.v -= impulse
+		b.v += impulse
+	else:
+		var limit := half - 1.05 - CAR_WIDTH / 2
+		var mid := clampf((a.x + b.x) / 2, -limit, limit)
+		a.x = mid - dir * CAR_WIDTH / 2
+		b.x = mid + dir * CAR_WIDTH / 2
+		var impulse := dir * maxf(0.0, closing) * 0.66
+		a.vx -= impulse
+		b.vx += impulse
+	if power > 0.0:
+		var retain := 1.0 - (0.12 if end != 0 else 0.24) * power * power
+		a.v *= retain
+		b.v *= retain
 
 
 func step(state: Dictionary, inputs: Dictionary, dt: float) -> void:
@@ -194,7 +297,7 @@ func step(state: Dictionary, inputs: Dictionary, dt: float) -> void:
 	for car: Dictionary in cars:
 		if car.finish == null:
 			var controls: Dictionary = _bot_input(car) if car.bot else inputs.get(car.id, {})
-			_drive(car, controls, dt, state.time)
+			_drive(state, car, controls, dt)
 		if car.finish == null:
 			finished = false
 	for i in range(cars.size()):
@@ -203,16 +306,8 @@ func step(state: Dictionary, inputs: Dictionary, dt: float) -> void:
 			continue
 		for j in range(i + 1, cars.size()):
 			var b: Dictionary = cars[j]
-			if b.finish != null or absf(a.s - b.s) >= 4.0 or absf(a.x - b.x) >= 1.93:
-				continue
-			var dx := -1.0 if a.x < b.x else 1.0
-			var gap := (1.93 - absf(a.x - b.x)) * 0.5
-			a.x = clampf(a.x + dx * gap, -7.55, 7.55)
-			b.x = clampf(b.x - dx * gap, -7.55, 7.55)
-			if absf(a.s - b.s) > 2.0:
-				var rear := a if a.s < b.s else b
-				var front := b if a.s < b.s else a
-				rear.v = minf(front.v + 1.0, rear.v)
+			if b.finish == null:
+				_contact(state, a, b, dt)
 	if finished:
 		state.phase = "finished"
 

@@ -95,6 +95,11 @@
           }, 1000);
           ready();
         }
+        if (frame.state && !Number.isInteger(frame.state.impactSeq)) {
+          reset(session);
+          Lan.onerror('Versions incompatibles. Redémarre le serveur et recharge le jeu sur chaque appareil.');
+          return;
+        }
         Lan.onstate(frame);
       }
     }

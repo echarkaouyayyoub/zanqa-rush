@@ -21,7 +21,7 @@ button svg{width:1.32em;height:1.32em;stroke:currentColor;stroke-width:2;fill:no
 .hero{position:absolute;left:7%;top:50%;transform:translateY(-48%);width:33%}
 .location,.overline,#best{color:white;font-size:clamp(11px,calc(1.1 * var(--u)),22px);display:flex;align-items:center;gap:.85em;letter-spacing:.16em;text-transform:uppercase}
 .location svg{width:2em;border-radius:2px}
-.location span,.overline span{color:var(--pop)}
+.location span:not(.country),.overline span{color:var(--pop)}
 h1{font:calc(11.6 * var(--u))/.765 Race,Impact,sans-serif;margin:.152em 0 .22em;letter-spacing:-.04em;transform:skew(-5deg) scaleX(1.05);transform-origin:left;filter:drop-shadow(0 5px 0 #080e2277)}
 h1 i{display:inline-block;width:.124em;height:.685em;margin-left:.049em;transform:skew(-6deg) translate(.05em,.01em);background:var(--pop)}
 h1 i+i{opacity:.67}h1 i+i+i{opacity:.32}
@@ -49,6 +49,10 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
 .panel strong,code,#addresses{color:var(--pop);font-weight:bold}
 .panel input{padding:12px;user-select:text;-webkit-user-select:text;border:1px solid #65748c88;border-radius:7px;width:100%;margin-top:7px;background:#1b2940}
 .panel label{color:#c1cfe0}
+#settings label{display:flex;align-items:center;justify-content:space-between;font-size:clamp(10px,2.9vw,12px)}
+#settings output{color:var(--cyan);letter-spacing:0;font-size:15px}
+#settings input{display:block;margin:0 0 10px;height:34px;accent-color:var(--pop);cursor:pointer;padding:0;touch-action:pan-y}
+#hud #message.heavy{color:#ffbe83}
 .flat{display:block;margin:15px auto 0;padding:6px;background:none;color:#cfdbec}
 .panel .join{display:flex;gap:12px;align-items:stretch;margin-top:15px}
 .join input,.join .btn{margin:0}
@@ -138,4 +142,9 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
   #touch div{gap:2vw}
   #signal{top:29%}
   #alert{width:90%}
+}
+@media(max-width:465px) and (orientation:portrait){
+  #toolbar{gap:5px;top:3.9%}
+  #toolbar button{width:clamp(33px,9.5vw,42px)}
+  .location span{display:none}
 }

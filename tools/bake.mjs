@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { gzipSync } from 'node:zlib';
 
 const src = name => fs.readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8');
-for (const name of ['sim', 'mesh', 'car', 'medina', 'world']) {
+for (const name of ['sim', 'mesh', 'car', 'medina', 'world', 'effects']) {
   vm.runInThisContext(src(name), { filename: name + '.js' });
 }
 

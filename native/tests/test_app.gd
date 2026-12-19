@@ -17,6 +17,10 @@ func _run() -> void:
 	_require(game.display_font.has_char(90), "Missing display glyph")
 	_require(game.text_font.has_char(65), "Missing text glyph")
 	_require(game.scenery._models.size() == 86, "Missing meshes")
+	game._settings()
+	_require(game.fields.engine is HSlider and game.fields.effects is HSlider, "Mixer controls")
+	game._close_settings()
+	_require(game.screen == "home", "Closed settings to home")
 	game._guide()
 	game._connect_menu()
 	game._home()
@@ -60,6 +64,11 @@ func _run() -> void:
 	var t: float = game.race.time
 	game._physics_process(1.0/60.0)
 	_require(game.race.time == t, "Solo pause failed")
+	game._settings()
+	game._physics_process(1.0/60.0)
+	_require(game.race.time == t and game.fields.shake is HSlider, "Pause during settings")
+	game._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_require(game.screen == "pause", "Android back must preserve the race")
 	game._hud()
 	for p in game.race.cars:
 		p.bot = true

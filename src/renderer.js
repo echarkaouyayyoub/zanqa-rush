@@ -14,15 +14,31 @@ function gpu(canvas) {
     if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(p));
     return {p,loc:{}};
   });
+  // Two reusable streams share the static mesh format. Reserve their full capacity
+  // once, then upload only the populated part of each effect batch.
+  const streams=[];
   const upload=m=>{
+    const stream=+!!m.additive;
+    if(m.dynamic&&streams[stream]){
+      const model=streams[stream];
+      gl.bindBuffer(gl.ARRAY_BUFFER,model.buffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,m.data);
+      model.count=m.data.length/10;
+      return model;
+    }
     const vao=gl.createVertexArray();gl.bindVertexArray(vao);
     const buffer=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,buffer);
-    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.data),gl.STATIC_DRAW);
+    if(m.dynamic){
+      gl.bufferData(gl.ARRAY_BUFFER,m.data.buffer.byteLength,gl.DYNAMIC_DRAW);
+      gl.bufferSubData(gl.ARRAY_BUFFER,0,m.data);
+    }else gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.data),gl.STATIC_DRAW);
     for(let i=0;i<4;i++){
       gl.enableVertexAttribArray(i);
       gl.vertexAttribPointer(i,i===3?1:3,gl.FLOAT,false,40,12*i);
     }
-    return {vao,count:m.data.length/10};
+    const model={vao,count:m.data.length/10};
+    if(m.dynamic)streams[stream]=Object.assign(model,{buffer,dynamic:true,additive:m.additive});
+    return model;
   };
   gl.enable(gl.DEPTH_TEST);gl.depthFunc(gl.LEQUAL);gl.enable(gl.BLEND);
   gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
@@ -39,7 +55,11 @@ function gpu(canvas) {
       else gl.uniform2fv(loc,u);
     }
     gl.bindVertexArray(model?.vao??null);
+    if(model?.dynamic)gl.depthMask(false);
+    if(model?.additive)gl.blendFunc(gl.SRC_ALPHA,gl.ONE);
     gl.drawArrays(gl.TRIANGLES,0,model?.count??3);
+    if(model?.additive)gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    if(model?.dynamic)gl.depthMask(true);
   }
   return {upload,draw,clear(){
     gl.viewport(0,0,canvas.width,canvas.height);
@@ -70,10 +90,12 @@ function Renderer(driver) {
     thruster.tri(p(j),p(j+1),[x,.25,3.26],j%2?'#2ccfff':'#a6ffff');
   }
   const flame=upload(thruster);
-  function render(aspect,time,cars,player,showcaseColor) {
+  let effects;
+  function render(aspect,time,cars,player,showcaseColor,raceTime=time,shake=1) {
     const showcase=!player;
     let eye,target,shift=0,fov,progress;
     if(showcase) {
+      effects=undefined;
       progress=54;
       const p=Sim.point(progress,-1.1),a=-.77+.095*Math.sin(time*.28);
       const distance=6.55;
@@ -86,9 +108,13 @@ function Renderer(driver) {
     } else {
       progress=player.s;
       const p=Sim.point(progress,player.x);
-      const turn=player.turn,shaking=player.wall>.24?.064*Math.cos(73*time):0;
-      const distance=7.65+player.v*.012;
-      eye=[p.x-p.fx*distance+p.fz*turn*.44,p.y+3.31-p.slope*distance+shaking,p.z-p.fz*distance-p.fx*turn*.44];
+      const hit=player.impact,age=hit?raceTime-hit.at:-1;
+      const gain=Sim.clamp(shake,0,1);
+      const kick=age<0?0:gain*hit.power*Math.max(0,1-age/(.16+.18*hit.power))**2;
+      const lift=.12*kick*Math.cos(72*age)+gain*(player.grind||0)*.024*Math.sin(73*raceTime);
+      const offset=player.turn*.44+kick*.18*Math.cos(55*age)*(hit?.side||.35);
+      const distance=7.65+player.v*.012-.16*kick*Math.cos(31*age)*(hit?.end||0);
+      eye=[p.x-p.fx*distance+p.fz*offset,p.y+3.31-p.slope*distance+lift,p.z-p.fz*distance-p.fx*offset];
       target=xyz(Sim.point(progress+9,player.x*.86),.94);
       fov=(57+Math.min(player.v,60)*.11+(player.boost?5:0))*Math.PI/180;
       if(aspect<1)fov*=1.2;
@@ -107,14 +133,20 @@ function Renderer(driver) {
     });
     for(const g of list)draw(g.model,base);
     for(const g of list)if(g.shade)draw(g.shade,base);
+    const nearby=[];
     for(const c of cars) {
       const gap=Sim.wrap(c.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
       if(!showcase&&c!==player&&(c.finish!=null||gap < -260||gap>320))continue;
       const p=Sim.point(c.s,c.x);
-      const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009;
+      const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009+(c.yawKick||0);
       const params={...shared,origin:xyz(p,.043),rot:basis(yaw,p.slope)};
       draw(blob,params);draw(model(c.color),params);
       if(c.boost)draw(flame,params);
+      if(!showcase&&c.finish==null&&gap>-16&&gap<100)nearby.push({c,p,rot:params.rot,origin:params.origin});
+    }
+    if(!showcase) {
+      effects??=makeEffects(driver);
+      effects(nearby,raceTime,base);
     }
   }
   return render;
