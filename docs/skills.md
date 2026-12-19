@@ -1,8 +1,8 @@
 # Compétences des agents pour ZANQA RUSH
 
-Les [six fiches locales](../AGENTS.md) répartissent le travail entre les agents. Chaque agent vérifie son changement sur la même course d’El Jadida et indique ce qu’il a réellement testé. [Codex](https://developers.openai.com/codex/skills/) reconnaît les consignes locales placées dans `.agents/skills/<nom>/SKILL.md`.
+Les [sept fiches locales](../AGENTS.md) répartissent le travail entre les agents. Chaque agent vérifie son changement sur la même course d’El Jadida et indique ce qu’il a réellement testé. [Codex](https://developers.openai.com/codex/skills/) reconnaît les consignes locales placées dans `.agents/skills/<nom>/SKILL.md`.
 
-## Six domaines à couvrir
+## Domaines à couvrir
 
 Le tableau relie les fichiers de référence du projet communautaire [EL4CTEO, version 2.0.0](https://github.com/EL4CTEO/godot-skills/commit/8da5d1602949421bc4d01958a8382d0a3801976a) aux vérifications propres au jeu. Cette version cible Godot 4.8, la version du moteur examinée ici.
 
@@ -14,6 +14,7 @@ Le tableau relie les fichiers de référence du projet communautaire [EL4CTEO, v
 | [Audio](https://github.com/EL4CTEO/godot-skills/blob/8da5d1602949421bc4d01958a8382d0a3801976a/skills/godot-audio/SKILL.md) | Écouter le moteur, les changements de rapport et les chocs dans `native/sound.gd`. Contrôler la saturation, les boucles et la coupure du son. |
 | [Tests de régression](https://github.com/EL4CTEO/godot-skills/blob/8da5d1602949421bc4d01958a8382d0a3801976a/skills/godot-testing-debug/SKILL.md) | Exécuter les tests autonomes de `native/tests/`. Compléter les essais sans affichage par une vérification visuelle et tactile. Le lanceur tiers cible GdUnit4, absent de ces tests. |
 | [Exports](https://github.com/EL4CTEO/godot-skills/blob/8da5d1602949421bc4d01958a8382d0a3801976a/skills/godot-export-platforms/SKILL.md) | Contrôler les profils Linux, Windows et Android, puis vérifier qu’une course démarre sur chaque cible. Distinguer un paquet de ressources, un exécutable produit et une version testée sur appareil. |
+| [Amélioration continue](innovation.md) | Auditer chaque cycle actif, proposer au moins trois améliorations mesurables et documenter les limites non résolues. |
 
 ## Sources complémentaires et précautions
 

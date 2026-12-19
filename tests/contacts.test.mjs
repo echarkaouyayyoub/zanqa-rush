@@ -19,7 +19,7 @@ test('A rear hit across the timing line transfers speed and interrupts nitro onl
   assert.equal(a.impact.id,b.impact.id);
   assert.equal(a.impact.end,1);assert.equal(b.impact.end,-1);
   assert.equal(a.impact.power,1);assert.equal(a.boost,false);
-  assert.ok(a.stun>0&&a.stun<=.5&&Math.abs(a.yawKick)>0);
+  assert.ok(a.stun>0&&a.stun<=.5&&a.yawKick===0);
   assert.ok(b.v>14&&a.v<47);
   for(let i=0;i<36;i++)tick(r,{0:{gas:true,nitro:true},1:{gas:true}});
   assert.equal(a.stun,0);assert.equal(a.boost,true);
@@ -93,17 +93,22 @@ test('Taps, dents and repeated blows progress to broken glass once per pane',()=
   assert.deepEqual(fresh.origins,[1,1,1,1]);
 });
 
-test('Normal steering can shatter the leading side window, a glancing scrape only dents the door',()=>{
+test('Tyre-limited steering dents the leading corner; a severe slide breaks the side glass',()=>{
   const r=grid({}),[c]=r.cars;
-  for(let i=0;i<=210;i++)tick(r,{0:{gas:true,steer:i>=150?1:0}});
+  for(let i=0;i<280&&!c.hit;i++)tick(r,{0:{gas:true,steer:i>=150?1:0}});
   assert.equal(c.impact.zone,9);
-  assert.deepEqual(c.dents.slice(9),[64,16,0]);
-  assert.deepEqual(c.glass,[0,0,0,3]);
-  assert.deepEqual(c.origins,[1,1,1,0]);
+  assert.deepEqual(c.dents.slice(9),[26,6,0]);
+  assert.deepEqual(c.glass,[0,0,0,0]);
+  const hard=grid({s:5,x:7.54,v:34,vx:14,heading:.25});
+  tick(hard);
+  assert.equal(hard.cars[0].impact.zone,9);
+  assert.deepEqual(hard.cars[0].dents.slice(9),[74,18,0]);
+  assert.deepEqual(hard.cars[0].glass,[0,0,0,3]);
+  assert.deepEqual(hard.cars[0].origins,[1,1,1,0]);
   const glance=grid({s:5,x:7.54,v:34,vx:6});
   tick(glance);
   assert.equal(glance.cars[0].impact.zone,10);
-  assert.deepEqual(glance.cars[0].dents.slice(9),[5,8,0]);
+  assert.deepEqual(glance.cars[0].dents.slice(9),[3,11,3]);
   assert.deepEqual(glance.cars[0].glass,[0,0,0,0]);
 });
 
@@ -113,12 +118,12 @@ test('A continuous scrape makes just one impact until the car moves away',()=>{
   for(let i=0;i<100;i++)tick(r,{0:{gas:true,steer:1}});
   assert.equal(a.hit,1);assert.ok(a.grind>.1);
   assert.equal(a.impact.kind,'wall');assert.equal(a.impact.x,Sim.half);
-  assert.deepEqual(a.dents.slice(9),[26,7,0]);
+  assert.deepEqual(a.dents.slice(9),[5,21,5]);
   assert.deepEqual(a.glass,[0,0,0,0]);
   assert.equal(a.stun,0);
   for(let i=0;i<40;i++)tick(r,{0:{gas:true,steer:-1}});
   assert.equal(a.grind,0);
-  for(let i=0;i<65;i++)tick(r,{0:{gas:true,steer:1}});
+  for(let i=0;i<100&&! (a.hit>1);i++)tick(r,{0:{gas:true,steer:1}});
   assert.equal(a.hit,2);
 });
 
@@ -127,13 +132,14 @@ test('Human controls and four bots follow the native 60 Hz reference replays',()
   for(let i=0;i<1080;i++)tick(manual,{driver:{gas:true,steer:Math.sin(i/64),nitro:i>420&&i<495,drift:i>=600&&i<890,brake:i>900&&i<930}});
   const [c]=manual.cars;
   assert.equal(c.hit,4);
-  assert.deepEqual(c.dents,[0,0,0,0,0,0,100,33,0,84,27,0]);
-  assert.deepEqual(c.glass,[0,0,3,3]);
-  assert.ok(Math.abs(c.s-291.81853513590534)<1e-6);
+  assert.deepEqual(c.dents,[0,0,0,0,0,0,100,28,0,0,0,0]);
+  assert.deepEqual(c.glass,[0,0,3,0]);
+  for(const [key,value] of Object.entries({s:300.1042515584122,x:-4.338623970040643,v:26.782839536109666,heading:-0.24328328818707115,steerAngle:0.003661346264211962,yawRate:0.021467838184753237,pitch:0.023427017174163393,roll:5.9269991241714176e-05,ride:-0.007590421473493467,wheelDistance:305.2186011644185}))
+    assert.ok(Math.abs(c[key]-value)<1e-6,key);
   const r=Sim.create([0,1,2,3].map(i=>({id:String(i),bot:true})));
-  for(let i=0;i<5976;i++)tick(r);
-  assert.equal(r.impactSeq,4);assert.equal(r.phase,'finished');
-  assert.deepEqual(r.cars.map(c=>c.hit),[2,2,2,2]);
-  const expected=[89.427903287197,91.6860458809213,94.0887009527145,96.59120638370028];
+  for(let i=0;i<9036;i++)tick(r);
+  assert.equal(r.impactSeq,0);assert.equal(r.phase,'finished');
+  assert.deepEqual(r.cars.map(c=>c.hit),[0,0,0,0]);
+  const expected=[143.4694328414934,143.8238456953607,147.5890593611835,147.05774009374457];
   r.cars.forEach((car,i)=>assert.ok(Math.abs(car.finish-expected[i])<1e-6));
 });

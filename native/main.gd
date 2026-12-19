@@ -1,22 +1,22 @@
 extends Node3D
-## Shell for local play and ENet. This scene owns input and presentation only.
-const BG := Color("0b172b")
-const ACCENT := Color("dcff31")
-const CYAN := Color("50ffe0")
-const INK := Color("091426ed")
-var sim := preload("res://race_sim.gd").new()
+## One urban racing mode. Every pilot is free to choose a different street route.
+const BG := Color("101a26")
+const ACCENT := Color("d6ff42")
+const CYAN := Color("69e6ef")
+const MUTED := Color("9db0c0")
+const INK := Color("0b1623ee")
+const MODEL_IDS := ["golf","m3","mustang"]
+const MODEL_NAMES := ["Volkswagen Golf GTI VII","BMW M3 E46","Ford Mustang GT"]
+var sim := preload("res://race_sim.gd").new(false)
 var city_sim := preload("res://city_sim.gd").new()
 var scenery := preload("res://scenery.gd").new()
-var lan := preload("res://lan.gd").new()
 var audio := preload("res://sound.gd").new()
 var ui := CanvasLayer.new()
 var page := Control.new()
+var city_data: Dictionary = {}
 var race: Dictionary = {}
-var room: Dictionary = {}
-var previous: Dictionary = {}
-var packet_time := 0
-var player := "me"
 var paint: String = sim.colors[0]
+var model := "golf"
 var profile := ConfigFile.new()
 var display_font := FontFile.new()
 var text_font := FontFile.new()
@@ -29,18 +29,14 @@ var last_cue := ""
 var _levels_changed := false
 var levels := {"engine": 1.0, "effects": 1.0, "shake": 0.7}
 var boosting := false
-var last_tile := -1
-var tile_at := -1.0
-var notice: Label
-var notice_until := 0
-var show_touch := false
-var inspect_from := ""
-var inspect_id := ""
-var inspect_angle := 0.0
-var target_angle := 0.0
-var drag_index := -1
-var map_open := false
 var last_city_passed := false
+var goal_ack_until := -1.0
+var show_touch := false
+var map_open := false
+var hud_tick := 0.0
+var last_result_phase := ""
+var result_saved := false
+var pad_cache := {}
 
 
 func _ready() -> void:
@@ -50,13 +46,24 @@ func _ready() -> void:
 	ui.add_child(page)
 	page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	page.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if not FileAccess.file_exists("res://generated/coast.zrb"):
-		OS.alert("Dans le dossier du projet, exécute node tools/bake.mjs puis relance le jeu.", "Décors manquants")
-		set_process(false)
+	if not FileAccess.file_exists("res://generated/coast.zrb") or not FileAccess.file_exists("res://generated/city.json"):
+		_missing_data()
+		return
+	var data: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://generated/city.json"))
+	if not data is Dictionary or not data.has("edges") or data.edges.is_empty():
+		_missing_data()
+		return
+	city_data = data
+	city_sim.setup(city_data)
+	if city_sim.points.size() < 2:
+		_missing_data()
 		return
 	display_font.data = FileAccess.get_file_as_bytes("res://generated/display.bin")
 	text_font.data = FileAccess.get_file_as_bytes("res://generated/text.bin")
 	profile.load("user://pilot.cfg")
+	var stored_model: String = profile.get_value("driver", "model", "golf")
+	if stored_model in MODEL_IDS:
+		model = stored_model
 	var saved: String = profile.get_value("driver", "paint", paint)
 	if saved in sim.colors:
 		paint = saved
@@ -64,31 +71,34 @@ func _ready() -> void:
 	show_touch = DisplayServer.is_touchscreen_available() or OS.has_feature("mobile")
 	add_child(scenery)
 	add_child(audio)
-	add_child(lan)
-	lan.setup(sim)
-	lan.frame.connect(_network)
-	lan.failed.connect(_error)
 	for key: String in levels:
 		levels[key] = clampf(float(profile.get_value("driver", key, levels[key])), 0.0, 1.0)
 	audio.set_levels(levels.engine, levels.effects)
 	audio.mute(muted)
-	scenery.setup(sim)
-	if FileAccess.file_exists("res://generated/city.json"):
-		city_sim.setup(JSON.parse_string(FileAccess.get_file_as_string("res://generated/city.json")))
-	notice = Label.new()
-	ui.add_child(notice)
-	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	notice.add_theme_stylebox_override("normal", _style(Color("912e2a")))
-	notice.add_theme_font_size_override("font_size", 21)
-	notice.hide()
+	scenery.setup(sim, city_sim)
 	get_viewport().size_changed.connect(_resize)
 	_home()
 
 
-func _style(c: Color, radius := 10) -> StyleBoxFlat:
+func _missing_data() -> void:
+	screen = "error"
+	var missing := Label.new()
+	missing.text = "Carte de la ville indisponible.\nExécute node tools/bake.mjs puis relance ZANQA RUSH."
+	missing.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	missing.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	missing.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page.add_child(missing)
+	set_process(false)
+	set_physics_process(false)
+
+
+func _style(c: Color, radius := 12, border := Color.TRANSPARENT) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = c
 	style.set_corner_radius_all(radius)
+	if border.a > 0.0:
+		style.border_color = border
+		style.set_border_width_all(1)
 	return style
 
 
@@ -97,20 +107,13 @@ func _size() -> Vector2:
 
 
 func _resize() -> void:
-	if screen == "home":
-		_home()
-	elif screen == "play":
-		_hud()
-	elif screen == "lobby":
-		_lobby()
-	elif screen == "pause":
-		_pause_menu()
-	elif screen == "settings":
-		_settings()
-	elif screen == "finish":
-		_results()
-	elif screen == "inspect":
-		_inspection_ui()
+	match screen:
+		"home": _home()
+		"play": _hud()
+		"pause": _pause_menu()
+		"settings": _settings()
+		"finish": _results()
+		"guide": _guide()
 
 
 func _page(next: String) -> void:
@@ -122,6 +125,7 @@ func _page(next: String) -> void:
 		page.remove_child(c)
 		c.queue_free()
 	fields.clear()
+	pad_cache.clear()
 	pads.clear()
 	fingers.clear()
 	if next != "play":
@@ -135,10 +139,11 @@ func _place(node: Control, rect: Rect2) -> void:
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 
-func _panel(rect: Rect2, color := INK) -> void:
+func _panel(rect: Rect2, color := INK, radius := 13) -> Panel:
 	var p := Panel.new()
-	p.add_theme_stylebox_override("panel", _style(color, 13))
+	p.add_theme_stylebox_override("panel", _style(color, radius, Color("c0e8ff19")))
 	_place(p, rect)
+	return p
 
 
 func _label(value: String, r: Rect2, px: int, tint := Color.WHITE, display := false, center := false) -> Label:
@@ -151,19 +156,19 @@ func _label(value: String, r: Rect2, px: int, tint := Color.WHITE, display := fa
 	label.add_theme_color_override("font_color", tint)
 	label.add_theme_font_size_override("font_size", px)
 	label.add_theme_color_override("font_shadow_color", Color("08122377"))
-	label.add_theme_constant_override("shadow_offset_y", 3)
+	label.add_theme_constant_override("shadow_offset_y", 2)
 	_place(label, r)
 	return label
 
 
-func _button(value: String, r: Rect2, action: Callable, primary := false, px := 30) -> Button:
+func _button(value: String, r: Rect2, action: Callable, primary := false, px := 27) -> Button:
 	var b := Button.new()
 	b.text = value
 	b.focus_mode = Control.FOCUS_NONE
 	b.add_theme_font_override("font", display_font)
 	b.add_theme_font_size_override("font_size", px)
-	b.add_theme_stylebox_override("normal", _style(ACCENT if primary else Color("243653f4")))
-	b.add_theme_stylebox_override("hover", _style(Color("ebff8b") if primary else Color("384b69")))
+	b.add_theme_stylebox_override("normal", _style(ACCENT if primary else Color("203142ef"), 10, Color("d8edff20")))
+	b.add_theme_stylebox_override("hover", _style(Color("e9ff86") if primary else Color("344c60")))
 	b.add_theme_stylebox_override("pressed", _style(CYAN))
 	for key in ["font_color", "font_hover_color", "font_pressed_color"]:
 		b.add_theme_color_override(key, BG if primary or key == "font_pressed_color" else Color.WHITE)
@@ -182,89 +187,90 @@ func _save(key: String, value: Variant) -> void:
 
 
 func _home() -> void:
-	lan.leave()
-	room = {}
 	race = {}
-	previous = {}
+	map_open = false
 	_page("home")
 	var size := _size()
-	var x := size.x * 0.065
-	var y := size.y * 0.5 - 276.0
+	var x := size.x * 0.062
+	var y := maxf(74.0, size.y * 0.5 - 248.0)
 	var gradient := Gradient.new()
-	gradient.colors = PackedColorArray([Color("061121fa"), Color("08142bd5"), Color("070e2000")])
-	gradient.offsets = PackedFloat32Array([0.0, 0.39, 1.0])
+	gradient.colors = PackedColorArray([Color("081421ff"), Color("0e1e2ce4"), Color("08142100")])
+	gradient.offsets = PackedFloat32Array([0.0, 0.46, 1.0])
 	var fade := GradientTexture2D.new()
 	fade.gradient = gradient
 	var veil := TextureRect.new()
 	veil.texture = fade
-	_place(veil, Rect2(0, 0, size.x * 0.62, size.y))
-	_label("EL JADIDA     /     MAROC", Rect2(x, y, 360, 32), 19, CYAN)
-	_label("ZANQA", Rect2(x, y+11, 470, 156), 146, Color.WHITE, true)
-	_label("RUSH", Rect2(x, y+119, 416, 156), 146, ACCENT, true)
-	_label("La Corniche    /    1,91 km    /    2 tours", Rect2(x, y+299, 470, 36), 20)
-	var offset := 0.0
-	if city_sim.points.size() > 1:
-		_button("EL JADIDA  /  VILLE", Rect2(x, y+356, 360, 64), _city_race, true, 34)
-		offset = 74.0
-	_button("COURSE RAPIDE", Rect2(x, y+356+offset, 360, 68), _solo, offset == 0.0, 34)
-	_button("MULTIJOUEUR    /    WI-FI", Rect2(x, y+438+offset, 360, 68), _connect_menu)
-	var best := float(profile.get_value("driver", "best", 0.0))
-	if best > 0:
-		_label("RECORD     "+_time(best), Rect2(x, y+517+offset, 360, 36), 20, CYAN)
-	_button("RÉGLAGES", Rect2(size.x-443, 28, 139, 52), _settings, false, 23)
-	_button("COMMANDES", Rect2(size.x-291, 28, 144, 52), _guide, false, 23)
-	_button("MUET" if muted else "SON", Rect2(size.x-134, 28, 103, 52), _mute, false, 23)
-	var left := size.x * 0.68 - 185.0
-	_panel(Rect2(left, size.y-105, 370, 80))
+	_place(veil, Rect2(0, 0, size.x * 0.68, size.y))
+	_label("EL JADIDA  /  MAROC", Rect2(x,y,395,34), 18, CYAN)
+	_label("ZANQA", Rect2(x,y+13,530,144), 136, Color.WHITE, true)
+	_label("RUSH", Rect2(x,y+111,460,144), 136, ACCENT, true)
+	_label("COURSE EN VILLE", Rect2(x,y+260,420,44), 32, Color.WHITE, true)
+	_label("A → B → A   ·   4 pilotes", Rect2(x,y+305,460,38), 20, MUTED)
+	_label("Choisis tes rues. Rejoins les deux balises.", Rect2(x,y+342,474,33), 16, MUTED)
+	_button("LANCER LA COURSE", Rect2(x,y+393,380,70), _solo, true, 34)
+	var control_width := 300.0
+	_button("COMMANDES", Rect2(size.x-control_width-42,28,146,50), _guide, false, 24)
+	_button("RÉGLAGES", Rect2(size.x-178,28,146,50), _settings, false, 24)
+	var left := size.x - 444.0
+	var top := size.y - 184.0
+	_panel(Rect2(left,top,412,154))
+	_label("VOITURE", Rect2(left+17,top+6,360,26),14,CYAN)
+	var selector := OptionButton.new()
+	selector.focus_mode = Control.FOCUS_NONE
+	selector.add_theme_font_override("font",text_font)
+	selector.add_theme_font_size_override("font_size",18)
+	selector.add_theme_stylebox_override("normal",_style(Color("233546")))
+	for i in MODEL_IDS.size():
+		selector.add_item(MODEL_NAMES[i],i)
+	selector.select(MODEL_IDS.find(model))
+	_place(selector,Rect2(left+15,top+35,382,48))
+	selector.mouse_filter = Control.MOUSE_FILTER_STOP
+	fields.vehicle = selector
+	selector.item_selected.connect(func(i: int) -> void:
+		model = MODEL_IDS[i]
+		_save("model",model)
+	)
 	for i in sim.colors.size():
 		var c: String = sim.colors[i]
-		var b := _button("", Rect2(left+14+i*58, size.y-88, 46, 46), _paint.bind(c))
+		var b := _button("", Rect2(left+17+i*63,top+95,46,46), _paint.bind(c))
 		var circle := _style(Color(c), 23)
 		if paint == c:
 			circle.set_border_width_all(4)
 			circle.border_color = Color.WHITE
 		for style in ["normal", "pressed", "hover"]:
-			b.add_theme_stylebox_override(style, circle)
-
-
-func _mute() -> void:
-	muted = not muted
-	audio.mute(muted)
-	_save("silent", muted)
-	if screen == "settings":
-		_settings()
-	else:
-		_home()
+			b.add_theme_stylebox_override(style,circle)
+	_label("© OpenStreetMap contributors · ODbL",Rect2(size.x-394,size.y-26,365,22),12,MUTED)
+	_label("ENTRÉE  POUR  JOUER",Rect2(x,size.y-45,410,24),14,MUTED)
 
 
 func _paint(c: String) -> void:
 	paint = c
-	_save("paint", c)
+	_save("paint",c)
 	_home()
 
 
 func _dialog(title: String, height: int) -> Vector2:
-	var pos := (_size() - Vector2(552, height)) * 0.5
-	_panel(Rect2(Vector2.ZERO, _size()), Color("0309138c"))
-	_panel(Rect2(pos, Vector2(552, height)), BG)
-	_label(title, Rect2(pos + Vector2(32, 18), Vector2(488, 70)), 53, ACCENT, true)
-	return pos + Vector2(32, 0)
+	var pos := (_size()-Vector2(560,height))*0.5
+	_panel(Rect2(Vector2.ZERO,_size()), Color("030a14b9"), 0)
+	_panel(Rect2(pos,Vector2(560,height)),BG,18)
+	_label(title,Rect2(pos+Vector2(32,19),Vector2(496,64)),48,Color.WHITE,true)
+	return pos+Vector2(32,0)
 
 
 func _level_row(key: String, title: String, p: Vector2) -> void:
-	_label(title, Rect2(p.x, p.y, 380, 34), 22)
-	var amount := _label("", Rect2(p.x+390, p.y, 98, 34), 22, CYAN, false, true)
+	_label(title,Rect2(p.x,p.y,380,34),21)
+	var amount := _label("",Rect2(p.x+390,p.y,100,34),20,CYAN,false,true)
 	var slider := HSlider.new()
 	slider.step = 5
-	slider.value = levels[key] * 100.0
+	slider.value = levels[key]*100.0
 	amount.text = "%d %%" % slider.value
-	_place(slider, Rect2(p.x, p.y+31, 488, 48))
+	_place(slider,Rect2(p.x,p.y+31,496,43))
 	slider.mouse_filter = Control.MOUSE_FILTER_STOP
 	slider.value_changed.connect(func(value: float) -> void:
-		levels[key] = value / 100.0
+		levels[key] = value/100.0
 		amount.text = "%d %%" % value
-		audio.set_levels(levels.engine, levels.effects)
-		profile.set_value("driver", key, levels[key])
+		audio.set_levels(levels.engine,levels.effects)
+		profile.set_value("driver",key,levels[key])
 		_levels_changed = true
 	)
 	fields[key] = slider
@@ -272,12 +278,19 @@ func _level_row(key: String, title: String, p: Vector2) -> void:
 
 func _settings() -> void:
 	_page("settings")
-	var p := _dialog("SON ET EFFETS", 512)
-	_level_row("engine", "Moteurs", p + Vector2(0, 91))
-	_level_row("effects", "Route, pneus et chocs", p + Vector2(0, 175))
-	_level_row("shake", "Secousses de caméra", p + Vector2(0, 259))
-	_button("ACTIVER LE SON" if muted else "COUPER LE SON", Rect2(p.x,p.y+350,488,58),_mute)
-	_button("RETOUR", Rect2(p.x,p.y+424,488,58), _close_settings, true)
+	var p := _dialog("SON ET EFFETS",486)
+	_level_row("engine","Moteurs",p+Vector2(0,88))
+	_level_row("effects","Route, pneus et chocs",p+Vector2(0,166))
+	_level_row("shake","Secousses de caméra",p+Vector2(0,244))
+	_button("ACTIVER LE SON" if muted else "COUPER LE SON",Rect2(p.x,p.y+336,496,53),_mute)
+	_button("RETOUR",Rect2(p.x,p.y+405,496,56),_close_settings,true)
+
+
+func _mute() -> void:
+	muted = not muted
+	audio.mute(muted)
+	_save("silent",muted)
+	_settings()
 
 
 func _close_settings() -> void:
@@ -289,334 +302,216 @@ func _close_settings() -> void:
 
 func _guide() -> void:
 	_page("guide")
-	var p := _dialog("COMMANDES", 474)
-	var rows := ["Tourner        Q / D, A / D ou flèches", "Accélérer     Z, W ou haut", "Freiner         S ou bas", "Déraper       Espace + direction", "Nitro             Maj ou N", "Menu           Échap"]
+	var p := _dialog("COMMANDES",488)
+	var rows := ["Direction              Q / D ou flèches","Accélérer             Z / W ou ↑","Freiner / reculer   S ou ↓ (à l’arrêt)","Frein à main         Espace","Nitro                      Maj ou N","Carte / Pause        M / Échap"]
 	for i in rows.size():
-		_label(rows[i], Rect2(p.x,p.y+96+i*37,485,36), 21)
-	_label("Vise les losanges turquoise pour la nitro.", Rect2(p.x,p.y+330,485,38), 21, CYAN)
-	_button("RETOUR", Rect2(p.x,p.y+389,488,58), _home, true)
-
-
-func _field(placeholder: String, value: String, rect: Rect2) -> LineEdit:
-	var field := LineEdit.new()
-	field.placeholder_text = placeholder
-	field.text = value
-	field.max_length = 32
-	field.add_theme_font_size_override("font_size", 23)
-	_place(field, rect)
-	field.mouse_filter = Control.MOUSE_FILTER_STOP
-	return field
-
-
-func _connect_menu() -> void:
-	_page("connect")
-	var p := _dialog("ENTRE AMIS", 524)
-	var nickname := _field("Pseudo", profile.get_value("driver", "name", ""), Rect2(p.x,p.y+105,488,57))
-	_button("CRÉER UN SALON", Rect2(p.x,p.y+175,488,60), _open.bind(true), true)
-	var address := _field("IP de l’hôte", profile.get_value("driver", "ip", ""), Rect2(p.x,p.y+280,488,57))
-	address.virtual_keyboard_type = LineEdit.KEYBOARD_TYPE_NUMBER_DECIMAL
-	fields = {"nickname": nickname, "address": address}
-	_button("REJOINDRE", Rect2(p.x,p.y+350,488,60), _open.bind(false))
-	_button("RETOUR", Rect2(p.x,p.y+427,488,56), _home)
-
-
-func _open(host: bool) -> void:
-	var nickname: String = fields.nickname.text.strip_edges().left(20)
-	var ip: String = fields.address.text.strip_edges()
-	_save("name", nickname)
-	if host:
-		lan.host_room(nickname, paint)
-	else:
-		_save("ip", ip)
-		_page("joining")
-		var p := _dialog("CONNEXION…", 197)
-		_button("ANNULER", Rect2(p.x,p.y+103,488,61), _home)
-		lan.join_room(ip, nickname, paint)
-
-
-func _error(message: String) -> void:
-	_home()
-	notice.text = message
-	notice.size = Vector2(920, 56)
-	notice.position = Vector2((_size().x-920)*0.5, _size().y-64)
-	notice_until = Time.get_ticks_msec()+4000
-	notice.show()
-
-
-func _lobby() -> void:
-	_page("lobby")
-	var p := _dialog("SALON WI-FI", 530)
-	var host: bool = room.id == room.host
-	var ip := "IP de l’hôte     " + "   /   ".join(lan.local_ips()) if host else "En attente du départ…"
-	_label(ip, Rect2(p.x,p.y+87,480,60), 20, CYAN)
-	for i in room.players.size():
-		var driver: Dictionary = room.players[i]
-		_label(str(i+1)+"     "+driver.name+("   • Hôte" if i == 0 else ""), Rect2(p.x,p.y+159+i*46,480,42), 23, Color(driver.color))
-	if host and room.players.size() >= 2:
-		_button("LANCER LA COURSE", Rect2(p.x,p.y+362,488,61), lan.start_race, true)
-	elif host:
-		_label("Partage ton adresse IP avec tes amis.", Rect2(p.x,p.y+368,488,42), 20)
-	_button("QUITTER LE SALON", Rect2(p.x,p.y+439,488,56), _home)
-
-
-func _network(packet: Dictionary) -> void:
-	var same_round: bool = not room.is_empty() and packet.round == room.round
-	room = packet
-	if packet.state == null:
-		race = {}
-		_lobby()
-		return
-	if race.is_empty() or not same_round:
-		_begin(packet.state, packet.id)
-	else:
-		previous = race
-		race = packet.state
-		packet_time = Time.get_ticks_msec()
-		if race.phase == "finished" and screen != "inspect" and not fields.has("replay"):
-			_results()
+		_label(rows[i],Rect2(p.x,p.y+95+i*37,496,36),20)
+	_label("Atteins B, puis reviens à A avant les autres.",Rect2(p.x,p.y+327,496,42),19,CYAN)
+	_button("RETOUR",Rect2(p.x,p.y+407,496,56),_home,true)
 
 
 func _solo() -> void:
-	var players := [{"id":"me", "name":"Toi", "color":paint, "bot":false}]
-	var other := sim.colors.duplicate()
-	other.erase(paint)
-	for i in 3:
-		players.append({"id":str(i), "name":["Inès", "Amine", "Yanis"][i], "color":other[i], "bot":true})
-	_begin(sim.create(players), "me")
+	var old: Dictionary = race.get("city",{})
+	var state := city_sim.create(sim,paint,Callable(),model,3)
+	for attempt in 2:
+		if old.is_empty() or old.from != state.city.from or old.to != state.city.to:
+			break
+		state = city_sim.create(sim,paint,Callable(),model,3)
+	_begin(state)
 
 
-func _city_race() -> void:
-	if not scenery.load_city():
-		_error("Décor de la ville manquant. Exécute node tools/bake.mjs puis relance le jeu.")
-		return
-	_begin(city_sim.create(sim, paint), "me")
+func _retry() -> void:
+	var course: Dictionary = race.city.duplicate()
+	_begin(city_sim.create(sim,paint,Callable(),model,3,course))
 
 
-func _restart() -> void:
-	if race.has("city"):
-		_city_race()
-	else:
-		_solo()
-
-
-func _begin(state: Dictionary, id: String) -> void:
-	player = id
+func _begin(state: Dictionary) -> void:
 	race = state
-	previous = {}
 	audio.reset_race()
 	boosting = false
 	last_cue = ""
-	last_tile = -1
-	tile_at = -1.0
-	map_open = false
 	last_city_passed = false
+	goal_ack_until = -1.0
+	map_open = false
+	hud_tick = 0.0
+	last_result_phase = ""
+	result_saved = false
 	_hud()
 
 
 func _hud() -> void:
 	_page("play")
 	var size := _size()
-	_panel(Rect2(30,26,286,82))
-	fields.rank = _label("", Rect2(49,28,90,72),52,ACCENT,true)
-	fields.lap = _label("", Rect2(141,34,166,29),17,CYAN)
-	fields.sector = _label("", Rect2(141,65,170,31),20)
-	_panel(Rect2(size.x-316,26,202,63))
-	fields.time = _label("", Rect2(size.x-316,24,202,63),38,Color.WHITE,true,true)
-	_button("II", Rect2(size.x-101,26,68,64), _pause_menu)
-	fields.signal_text = _label("", Rect2(0,size.y*0.21,size.x,156),116,ACCENT,true,true)
-	fields.hint = _label("", Rect2(0,size.y*0.17,size.x,48),23,Color.WHITE,false,true)
-	var y := size.y-(271 if show_touch else 166)
-	_panel(Rect2(size.x-248,y,217,134))
-	fields.speed = _label("", Rect2(size.x-234,y+4,190,78),56,Color.WHITE,true,true)
-	_panel(Rect2(size.x-231,y+82,180,14), Color("364561"))
+	_panel(Rect2(24,24,318,84))
+	fields.rank = _label("",Rect2(40,26,94,76),52,ACCENT,true,true)
+	fields.leg = _label("OBJECTIF  /  B",Rect2(143,33,183,28),16,CYAN)
+	fields.sector = _label("",Rect2(143,61,183,34),17)
+	_panel(Rect2(size.x-300,24,196,64))
+	fields.time = _label("00:00.000",Rect2(size.x-294,23,184,67),38,Color.WHITE,true,true)
+	_button("II",Rect2(size.x-91,24,66,64),_pause_menu)
+	fields.signal_text = _label("",Rect2(0,size.y*0.22,size.x,141),108,ACCENT,true,true)
+	fields.hint = _label("",Rect2(0,size.y*0.15,size.x,48),21,CYAN,false,true)
+
+	var bottom := size.y - (133.0 if show_touch else 32.0)
+	_panel(Rect2(size.x-248,bottom-137,222,137))
+	fields.speed = _label("",Rect2(size.x-234,bottom-137,140,74),62,Color.WHITE,true,true)
+	fields.unit = _label("KM/H",Rect2(size.x-100,bottom-104,72,36),22,CYAN,true,true)
+	_label("NITRO",Rect2(size.x-231,bottom-58,180,27),15,CYAN)
+	_panel(Rect2(size.x-231,bottom-27,188,12),Color("344756"),4)
 	var gauge := ColorRect.new()
 	gauge.color = CYAN
-	_place(gauge, Rect2(size.x-231,y+82,180,14))
+	_place(gauge,Rect2(size.x-231,bottom-27,188,12))
 	fields.gauge = gauge
-	_label("N I T R O", Rect2(size.x-230,y+99,180,27),15,CYAN,false,true)
+
 	if show_touch:
 		var actions := ["left","right","drift","nitro","brake","gas"]
+		var labels := ["‹","›","DRIFT","NITRO","FREIN","GAZ"]
+		var gap := 10.0
+		var width := minf(114.0,(size.x-120.0)/6.0)
 		for i in actions.size():
-			var x := 26.0+i*137.0 if i < 2 else size.x-548.0+(i-2)*132
-			var rect := Rect2(x,size.y-124,119,106)
+			var x := 25.0+i*(width+gap) if i < 2 else size.x-25.0-(6-i)*width-(5-i)*gap
+			var rect := Rect2(x,size.y-109,width,90)
 			pads[actions[i]] = rect
-			_panel(rect, ACCENT if i==5 else INK)
-			_label(["<",">","DRIFT","NITRO","FREIN","GAZ"][i],rect,33,BG if i==5 else Color.WHITE,true,true)
+			fields["pad_"+actions[i]] = _panel(rect,ACCENT if i==5 else INK)
+			_label(labels[i],rect,32 if i<=1 else 26,BG if i==5 else Color.WHITE,true,true)
 	else:
-		_panel(Rect2(32,size.y-87,670,55))
-		_label("Z / S   Gaz et frein       Q / D   Direction       Espace   Drift       Maj   Nitro", Rect2(50,size.y-87,650,55),18)
-	if race.has("city"):
-		var map := preload("res://city_map.gd").new()
-		map.network = city_sim
-		map.overview = map_open
-		var dimension := minf(size.x*0.76,size.y*0.74) if map_open else 164.0
-		var origin := (size-Vector2.ONE*dimension)*0.5 if map_open else Vector2(31,size.y-(310.0 if show_touch else 275.0))
-		var viewport := Control.new()
-		viewport.clip_contents = true
-		_place(viewport, Rect2(origin,Vector2.ONE*dimension))
-		viewport.add_child(map)
-		map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		map.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		fields.city_map = map
-		_label("© OpenStreetMap · ODbL", Rect2(31,111,240,28), 14)
-		_button("M", Rect2(249,114,66,44), _toggle_city_map, map_open, 24)
+		_label("Z / S  GAZ & FREIN     Q / D  DIRECTION     ESPACE  DRIFT     MAJ  NITRO",Rect2(263,size.y-41,size.x-528,26),14,MUTED,false,true)
+
+	var mini := preload("res://city_map.gd").new()
+	mini.network = city_sim
+	mini.coast = city_data.get("coast",[])
+	mini.land = city_data.get("land",[])
+	_place(mini,Rect2(26,bottom-222,226,202))
+	fields.minimap = mini
+	fields.map_caption = _label("",Rect2(28,bottom-247,245,23),13,CYAN)
+	fields.osm = _label("© OpenStreetMap contributors",Rect2(28,bottom-19,245,20),11,MUTED)
+	fields.map_button = _button("M  CARTE",Rect2(263,bottom-64,112,46),_toggle_map,false,20)
+	_layout_map()
+	_update_hud(race.cars[0],true)
 
 
-func _toggle_city_map() -> void:
+func _layout_map() -> void:
+	if not fields.has("minimap"):
+		return
+	var size := _size()
+	var bottom := size.y-(133.0 if show_touch else 32.0)
+	var mini: Control = fields.minimap
+	var map_box: Rect2
+	if map_open:
+		var w := minf(size.x-100.0,942.0)
+		var h := minf(size.y-228.0 if show_touch else size.y-190.0,590.0)
+		map_box = Rect2((size.x-w)*0.5,118.0,w,h)
+	else:
+		map_box = Rect2(26,bottom-222,226,202)
+	mini.overview = map_open
+	mini.position = map_box.position
+	mini.size = map_box.size
+	mini.refresh_camera()
+	fields.map_caption.position = map_box.position-Vector2(0,23)
+	fields.map_caption.text = "RÉSEAU ROUTIER  ·  M POUR FERMER" if map_open else "N ↑  ·  CARTE LOCALE"
+	fields.osm.position = Vector2(map_box.position.x,map_box.end.y+1)
+	fields.map_button.position = Vector2(map_box.end.x-133,map_box.position.y+10) if map_open else Vector2(263,bottom-64)
+	fields.map_button.size = Vector2(124,40) if map_open else Vector2(112,46)
+	fields.map_button.text = "FERMER  M" if map_open else "M  CARTE"
+
+
+func _toggle_map() -> void:
+	if screen != "play":
+		return
 	map_open = not map_open
-	_hud()
+	_layout_map()
 
 
 func _pause_menu() -> void:
-	lan.input_controls({})
 	_page("pause")
-	var p := _dialog("PAUSE" if room.is_empty() else "COURSE EN COURS", 505)
-	if not room.is_empty():
-		_label("La partie continue pour les autres pilotes.",Rect2(p.x,p.y+106,488,54),20)
-	else:
-		_button("NOUVEAUX POINTS" if race.has("city") else "RECOMMENCER", Rect2(p.x,p.y+105,488,60),_restart)
-	_button("REPRENDRE", Rect2(p.x,p.y+180,488,60),_hud,true)
-	_button("SON ET EFFETS", Rect2(p.x,p.y+255,488,60),_settings)
-	_button("VOIR LES DÉGÂTS", Rect2(p.x,p.y+330,488,60),_inspect)
-	_button("QUITTER LA COURSE", Rect2(p.x,p.y+405,488,60),_home)
+	var p := _dialog("PAUSE",444)
+	_button("REPRENDRE",Rect2(p.x,p.y+103,496,62),_hud,true,32)
+	_button("RECOMMENCER LE PARCOURS",Rect2(p.x,p.y+176,496,54),_retry)
+	_button("NOUVEAUX POINTS",Rect2(p.x,p.y+241,496,54),_solo)
+	_button("SON ET EFFETS",Rect2(p.x,p.y+306,496,52),_settings)
+	_button("QUITTER LA COURSE",Rect2(p.x,p.y+370,496,50),_home)
 
 
 func _time(t: float) -> String:
-	var ms := maxi(0, roundi(t*1000))
+	var ms := maxi(0,roundi(t*1000))
 	return "%02d:%02d.%03d" % [floori(ms/60000.0),floori(ms/1000.0)%60,ms%1000]
 
 
+func _distance(m: float) -> String:
+	return "%.2f km" % (m/1000.0) if m >= 1000.0 else "%d m" % roundi(maxf(0,m))
+
+
+func _record_key() -> String:
+	if race.is_empty():
+		return ""
+	return "city_%s_%d_%d_%s" % [str(city_data.get("id","map08")),int(race.city.from),int(race.city.to),model]
+
+
 func _results() -> void:
-	var first := screen != "finish" and not (screen == "inspect" and inspect_from == "finish")
+	var first := screen != "finish"
 	_page("finish")
 	if first:
 		audio.event("finish")
-	if race.has("city"):
-		var p := _dialog("RETOUR VALIDÉ", 424)
-		_label("Point B validé · Retour au point A", Rect2(p.x,p.y+99,490,48),20,CYAN)
-		_label("CHRONO   "+_time(race.cars[0].finish), Rect2(p.x,p.y+148,488,64),34,Color.WHITE,true)
-		_button("NOUVEAUX POINTS", Rect2(p.x,p.y+239,488,62), _city_race,true)
-		_button("MENU PRINCIPAL", Rect2(p.x,p.y+322,488,62), _home)
-		fields.replay = true
+	var order: Array = city_sim.rank(race)
+	var me: Dictionary = race.cars[0]
+	var title := "VICTOIRE" if not order.is_empty() and order[0].id == me.id and me.finish != null else "ARRIVÉE"
+	if me.finish == null:
+		title = "COURSE TERMINÉE"
+	var p := _dialog(title,582)
+	var subtitle := "A → B → A  ·  COURSE EN VILLE"
+	if me.finish != null:
+		subtitle += "  ·  "+_time(me.finish)
+	_label(subtitle,Rect2(p.x,p.y+84,496,36),16,CYAN)
+	_label("POSITION   PILOTE",Rect2(p.x,p.y+132,325,24),13,MUTED)
+	_label("TEMPS",Rect2(p.x+340,p.y+132,150,24),13,MUTED,true,true)
+	var rows := []
+	for i in order.size():
+		var name := _label("",Rect2(p.x,p.y+165+i*46,323,43),21)
+		var timer := _label("",Rect2(p.x+340,p.y+165+i*46,150,43),24,Color.WHITE,true,true)
+		rows.append({"name":name,"time":timer})
+	fields.rows = rows
+	_update_results()
+	if me.finish != null and not result_saved:
+		var old := float(profile.get_value("driver",_record_key(),0))
+		if old == 0 or me.finish < old:
+			_save(_record_key(),me.finish)
+		result_saved = true
+	var best := float(profile.get_value("driver",_record_key(),0))
+	_label("Record de ce parcours  "+(_time(best) if best > 0 else "—"),Rect2(p.x,p.y+356,496,35),17,MUTED)
+	_button("REVANCHE",Rect2(p.x,p.y+411,496,58),_retry,true,32)
+	_button("NOUVEAUX POINTS",Rect2(p.x,p.y+480,244,56),_solo)
+	_button("MENU PRINCIPAL",Rect2(p.x+256,p.y+480,240,56),_home)
+	last_result_phase = race.phase
+
+
+func _update_results() -> void:
+	if not fields.has("rows"):
 		return
-	var order: Array = sim.order(race.cars)
-	var p := _dialog("VICTOIRE !" if order[0].id == player and order[0].finish != null else "ARRIVÉE", 586)
+	var order: Array = city_sim.rank(race)
 	for i in order.size():
 		var car: Dictionary = order[i]
-		var pending := "Hors délai" if race.phase == "finished" else "En piste"
-		var label := pending if car.finish == null else _time(car.finish)
-		_label(str(i+1)+"     "+car.name,Rect2(p.x,p.y+107+i*47,325,44),22,Color(car.color))
-		_label(label,Rect2(p.x+337,p.y+107+i*47,160,44),25,Color.WHITE,true)
-		if car.id == player and car.finish != null:
-			var best := float(profile.get_value("driver","best",0))
-			if best == 0 or car.finish < best:
-				_save("best", car.finish)
-	_label("Record personnel    "+_time(profile.get_value("driver","best",0)),Rect2(p.x,p.y+291,480,47),21,CYAN)
-	if room.is_empty():
-		_button("REVANCHE",Rect2(p.x,p.y+354,488,60),_solo,true)
-	elif race.phase=="finished" and room.host==player and room.players.size()>1:
-		_button("REVANCHE",Rect2(p.x,p.y+354,488,60),lan.start_race,true)
-	else:
-		_label("En attente des autres pilotes…", Rect2(p.x,p.y+354,488,60),21)
-	if race.phase == "finished":
-		fields.replay = true
-	_button("VOIR LES DÉGÂTS",Rect2(p.x,p.y+428,488,58),_inspect)
-	_button("MENU PRINCIPAL",Rect2(p.x,p.y+500,488,58),_home)
-
-
-func _inspect() -> void:
-	inspect_from = screen
-	inspect_id = player
-	_select_driver(0)
-	_inspection_ui()
-
-
-func _select_driver(step: int) -> void:
-	var i: int = race.cars.find_custom(func(c: Dictionary) -> bool: return c.id == inspect_id)
-	var car: Dictionary = race.cars[posmod(maxi(i,0)+step,race.cars.size())]
-	inspect_id = car.id
-	var zone: int = car.dents.find(car.dents.max())
-	inspect_angle = [0.83,0.47,-0.83,2.32,2.65,-2.32,1.08,1.57,2.05,-1.08,-1.57,-2.05][zone]
-	target_angle = inspect_angle
-
-
-func _close_inspection() -> void:
-	if inspect_from == "finish" or race.phase == "finished":
-		_results()
-	else:
-		_pause_menu()
-
-
-func _inspection_ui() -> void:
-	_page("inspect")
-	drag_index = -1
-	var size := _size()
-	var middle := size.x * 0.5
-	_panel(Rect2(35,27,516,90))
-	_label("ÉTAT DE LA VOITURE",Rect2(55,35,458,31),16,CYAN)
-	fields.damage = _label("",Rect2(55,66,490,40),21)
-	_button("RETOUR",Rect2(size.x-192,27,156,60),_close_inspection)
-	_button("<",Rect2(35,size.y*0.5-39,70,78),func() -> void: target_angle -= PI*0.25)
-	_button(">",Rect2(size.x-105,size.y*0.5-39,70,78),func() -> void: target_angle += PI*0.25)
-	_panel(Rect2(middle-234,size.y-118,468,91))
-	fields.driver_count = _label("",Rect2(middle-150,size.y-109,300,25),16,CYAN,false,true)
-	fields.driver_name = _label("",Rect2(middle-150,size.y-83,300,42),26,Color.WHITE,false,true)
-	fields.driver_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_button("<",Rect2(middle-222,size.y-105,62,65),_select_driver.bind(-1))
-	_button(">",Rect2(middle+160,size.y-105,62,65),_select_driver.bind(1))
-
-
-func _show_damage(dt: float) -> void:
-	var i: int = race.cars.find_custom(func(c: Dictionary) -> bool: return c.id == inspect_id)
-	if i < 0: # The selected peer left during a LAN session.
-		_select_driver(0)
-		i = 0
-	var car: Dictionary = race.cars[i]
-	var worst: int = car.dents.max()
-	var glass: int = car.glass.size()-car.glass.count(0)
-	var status := "Tôle enfoncée" if worst > 60 else ("Carrosserie marquée" if worst > 0 else "Carrosserie intacte")
-	if glass > 0:
-		status += " · 1 vitrage touché" if glass == 1 else " · %d vitrages touchés" % glass
-	fields.damage.text = status
-	fields.driver_count.text = "PILOTE  %d / %d" % [i+1,race.cars.size()]
-	fields.driver_name.text = car.name
-	fields.driver_name.modulate = Color(car.color)
-	inspect_angle = lerpf(inspect_angle, target_angle, 1.0-exp(-dt*13.0))
-	scenery.update_view([],{},paint,race.time,0.0,{"car":car,"angle":inspect_angle})
+		var row: Dictionary = fields.rows[i]
+		row.name.text = "%d   %s" % [i+1,car.name]
+		row.name.modulate = ACCENT if car.id == "me" else Color(car.color)
+		row.time.text = _time(car.finish) if car.finish != null else ("Hors délai" if race.phase == "finished" else "En piste")
 
 
 func _input(e: InputEvent) -> void:
-	if screen == "inspect":
-		if e is InputEventKey and e.pressed:
-			match e.keycode:
-				KEY_LEFT: target_angle -= PI*0.25
-				KEY_RIGHT: target_angle += PI*0.25
-				KEY_UP: _select_driver(-1)
-				KEY_DOWN: _select_driver(1)
-				KEY_ESCAPE: _close_inspection()
-		elif e is InputEventScreenTouch:
-			drag_index = e.index if e.pressed else -1
-		elif e is InputEventScreenDrag and drag_index == e.index:
-			target_angle += e.relative.x*6.0/_size().x
-		elif e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_LEFT and drag_index < 0:
-			target_angle += e.relative.x*6.0/_size().x
-		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_ESCAPE:
-			if screen == "play" and map_open:
-				_toggle_city_map()
-			elif screen == "play":
-				_pause_menu()
-			elif screen == "pause":
-				_hud()
-			elif screen == "settings":
-				_close_settings()
-			else:
-				_home()
+			match screen:
+				"play":
+					if map_open:
+						_toggle_map()
+					else:
+						_pause_menu()
+				"pause": _hud()
+				"settings": _close_settings()
+				_: _home()
 		elif e.keycode == KEY_ENTER and screen == "home":
 			_solo()
-		elif e.keycode == KEY_M and screen == "play" and race.has("city"):
-			_toggle_city_map()
+		elif e.keycode == KEY_M and screen == "play":
+			_toggle_map()
 	if (e is InputEventScreenTouch or e is InputEventScreenDrag) and screen == "play":
 		fingers.erase(e.index)
 		if e is InputEventScreenDrag or e.pressed:
@@ -630,102 +525,91 @@ func _controls() -> Dictionary:
 	var left := "left" in pressed or Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_Q) or Input.is_key_pressed(KEY_A)
 	var right := "right" in pressed or Input.is_key_pressed(KEY_RIGHT) or Input.is_key_pressed(KEY_D)
 	return {
-		"steer": float(right) - float(left),
-		"gas": "gas" in pressed or Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_Z),
-		"brake": "brake" in pressed or Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S),
-		"drift": "drift" in pressed or Input.is_key_pressed(KEY_SPACE),
-		"nitro": "nitro" in pressed or Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_N)
+		"steer":float(right)-float(left),
+		"gas":"gas" in pressed or Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_Z),
+		"brake":"brake" in pressed or Input.is_key_pressed(KEY_DOWN) or Input.is_key_pressed(KEY_S),
+		"drift":"drift" in pressed or Input.is_key_pressed(KEY_SPACE),
+		"nitro":"nitro" in pressed or Input.is_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_N)
 	}
 
 
 func _physics_process(_dt: float) -> void:
-	var on_podium := screen == "finish" or (screen == "inspect" and inspect_from == "finish")
-	if on_podium and room.is_empty() and race.phase != "finished":
-		sim.step(race, {}, 1.0/60.0)
-		if race.phase == "finished" and screen == "finish":
-			_results()
+	if race.is_empty() or race.phase == "finished":
 		return
-	if screen != "play":
-		return
-	var controls := _controls()
-	if race.has("city"):
-		city_sim.step(race, controls, 1.0/60.0)
-	elif room.is_empty():
-		sim.step(race, {player: controls}, 1.0/60.0)
-	else:
-		lan.input_controls(controls)
+	if screen == "finish":
+		city_sim.step(race,{},1.0/60.0)
+	elif screen == "play":
+		city_sim.step(race,_controls(),1.0/60.0)
 
 
-func _process(_delta: float) -> void:
-	if notice != null and notice.visible and Time.get_ticks_msec() > notice_until:
-		notice.hide()
+func _process(delta: float) -> void:
 	if race.is_empty():
-		scenery.update_view([], {}, paint)
+		scenery.update_view([],{},paint,0.0,1.0,{},model)
 		return
-	if screen == "inspect":
-		_show_damage(_delta)
+	var me: Dictionary = race.cars[0]
+	scenery.update_view(race.cars,me,paint,race.time,levels.shake,{},model,race.city)
+	hud_tick = maxf(0,hud_tick-delta)
+	if screen == "finish":
+		if hud_tick <= 0 or race.phase != last_result_phase:
+			_update_results()
+			hud_tick = 0.15
+			last_result_phase = race.phase
 		return
-	var cars: Array = race.cars
-	var view_time: float = race.time
-	if not previous.is_empty() and race.phase == "race":
-		var t := clampf((Time.get_ticks_msec()-packet_time)/50.0,0.0,1.0)
-		view_time = lerpf(previous.time, race.time, t)
-		cars = race.cars.duplicate(true)
-		for car: Dictionary in cars:
-			for old: Dictionary in previous.cars:
-				if old.id == car.id and car.finish == null:
-					for k in ["s","x","turn","vx","yawKick"]:
-						car[k] = lerpf(old[k],car[k],t)
-	var me: Dictionary = {}
-	for c: Dictionary in cars:
-		if c.id == player:
-			me = c
-	if me.is_empty():
-		return
-	var city: Dictionary = race.get("city",{})
-	var viewing_city := not city.is_empty()
-	if viewing_city:
-		city = city.duplicate()
-		city.target = city_sim.target(city)
-	scenery.update_view(cars, me, paint, view_time, levels.shake, {}, city)
 	if screen != "play":
 		return
-	if me.finish != null:
+	if me.finish != null or race.phase == "finished":
 		_results()
 		return
-	var cue := str(ceili(-race.time)) if race.time < 0 else ("YALLAH !" if race.time < 0.85 else "")
+	var cue := str(ceili(-race.time)) if race.time < 0 else ("YALLAH !" if race.time < 0.75 else "")
 	if cue != last_cue and not cue.is_empty():
 		audio.event("count" if race.time < 0 else "go")
 	last_cue = cue
 	if boosting != me.boost and me.boost:
 		audio.event("boost")
 	boosting = me.boost
-	if me.tile != last_tile:
-		tile_at = race.time + 1
-		last_tile = me.tile
-	audio.drive(cars, me, view_time, sim.length)
+	if not last_city_passed and me.get("cityPassed",false):
+		goal_ack_until = race.time+2.5
+		audio.event("go")
+	last_city_passed = me.get("cityPassed",false)
+	audio.drive(race.cars,me,race.time,sim.length,false)
 	fields.signal_text.text = cue
-	fields.hint.text = "ZELLIGE    +6 NITRO" if race.time >= 0 and tile_at > race.time else ("Vise les losanges turquoise !" if race.time > 2 and race.time < 6 else "")
-	var heavy: bool = me.impact != null and me.impact.power >= 0.7 and race.time - me.impact.at < 0.65
+	var hint := ""
+	if race.time >= 0 and race.time < 3.0:
+		hint = "Choisis tes rues jusqu’à la balise B."
+	if goal_ack_until > race.time:
+		hint = "BALISE B VALIDÉE  —  RETOUR À A"
+	var hit: Variant = me.get("impact")
+	var heavy: bool = hit != null and hit.power >= 0.7 and race.time-hit.at < 0.65
 	if heavy:
-		fields.hint.text = "CHOC VIOLENT"
-	fields.hint.modulate = Color("ffbe83") if heavy else CYAN
-	fields.speed.text = "%d KM/H" % roundi(me.v*3.6)
+		hint = "CHOC VIOLENT"
+	fields.hint.text = hint
+	fields.hint.modulate = Color("ff9b85") if heavy else CYAN
+	_update_hud(me,hud_tick<=0)
+	if hud_tick <= 0:
+		hud_tick = 0.12
+
+
+func _update_hud(me: Dictionary, refresh_rank: bool) -> void:
+	fields.speed.text = "%d" % roundi(float(me.v)*3.6)
+	fields.unit.text = "KM/H R" if me.get("reverse",false) else "KM/H"
 	fields.time.text = _time(race.time)
-	fields.gauge.size.x = me.charge * 1.8
-	if viewing_city:
-		if city.passed and not last_city_passed:
-			audio.event("lap")
-			last_city_passed = true
-		fields.hint.text = "Frein maintenu pour reculer" if race.time > 2 and race.time < 6 else ""
-		fields.sector.text = "%d m" % roundi(Vector2(me.cityX,me.cityZ).distance_to(city.target))
-		fields.lap.text = "Retour au départ" if city.passed else "Point de passage"
-		fields.rank.text = "A" if city.passed else "B"
-		fields.city_map.update_map(me, city)
-		return
-	fields.sector.text = sim.sector(maxf(0,me.s))
-	fields.lap.text = "TOUR   %d / 2" % (2 if me.s >= sim.length else 1)
-	fields.rank.text = "%d/%d" % [sim.order(cars).find(me)+1,cars.size()]
+	fields.gauge.size.x = clampf(me.charge/100.0,0,1)*188.0
+	var passed: bool = me.get("cityPassed",false)
+	var target: Vector2 = city_sim.target(race.city,me)
+	var dist := Vector2(me.cityX,me.cityZ).distance_to(target)
+	fields.leg.text = "RETOUR A  /  2 DE 2" if passed else "VERS B  /  1 DE 2"
+	fields.sector.text = _distance(float(me.get("cityRemaining",dist)))+" restants"
+	if refresh_rank:
+		var order: Array = city_sim.rank(race)
+		var rank := order.find_custom(func(c: Dictionary) -> bool: return c.id == me.id)+1
+		fields.rank.text = "%d/%d" % [rank,race.cars.size()]
+	fields.minimap.update_map(me,race.city,race.cars)
+	for key: String in pads:
+		var active := key in fingers.values()
+		if pad_cache.get(key,null) == active:
+			continue
+		pad_cache[key] = active
+		fields["pad_"+key].add_theme_stylebox_override("panel",_style(CYAN if active else (ACCENT if key == "gas" else INK),13,Color("c0e8ff19")))
 
 
 func _notification(what: int) -> void:
@@ -738,8 +622,11 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_WM_GO_BACK_REQUEST:
 		match screen:
 			"home": get_tree().quit()
-			"play": _pause_menu()
+			"play":
+				if map_open:
+					_toggle_map()
+				else:
+					_pause_menu()
 			"pause": _hud()
 			"settings": _close_settings()
-			"inspect": _close_inspection()
 			_: _home()

@@ -45,7 +45,7 @@ test('Four-car deterministic race and standings',()=>{
 
 test('Each scene emits finite triangle buffers and valid draw bindings',()=>{
   const ctx={};
-  for(const f of ['sim','mesh','car','bodywork','damage','medina','world','shaders','effects','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
+  for(const f of ['sim','mesh','car','bodywork','damage','medina','coast','world','light','atmosphere','finish','shaders','effects','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
   let draws=0;
   const render=ctx.Renderer({
     clear(){draws=0;},
@@ -59,51 +59,58 @@ test('Each scene emits finite triangle buffers and valid draw bindings',()=>{
   }
 });
 
-test('UI smoke test with DOM and GPU doubles: menu, race, pause, replay and finish',()=>{
+test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and A-B-A finish',()=>{
   const html=read('index.html'),elements={},events={},callbacks=[];
   const dummy=()=>{};
-  const stub=()=>({style:{},dataset:{},addEventListener:dummy,setAttribute:dummy,children:[],classList:{add:dummy,remove:dummy,toggle:dummy},
+  const stub=()=>({style:{},dataset:{},addEventListener:dummy,setAttribute:dummy,blur:dummy,children:[],classList:{add:dummy,remove:dummy,toggle:dummy},
     append(...c){this.children.push(...c);},replaceChildren(){this.children=[];},getContext(){return new Proxy({},{get:()=>dummy});}});
   for(const [,id] of html.matchAll(/id="([^"]+)"/g)){assert.ok(!elements[id]);elements[id]={...stub(),id};}
-  const ctx={location:{protocol:'file:'},innerHeight:720,innerWidth:1280,
+  const panels=['help','settings','paused','results','errorPanel'].map(k=>elements[k]);
+  const ctx={location:{protocol:'file:'},innerHeight:720,innerWidth:1280,setTimeout:()=>0,clearTimeout:dummy,
     performance:{now:()=>0},requestAnimationFrame:fn=>callbacks.push(fn),addEventListener:(e,f)=>events[e]=f,
     document:{getElementById:id=>elements[id],documentElement:{},createElement:stub,createTextNode:t=>t,
-      addEventListener:dummy,querySelectorAll:s=>s==='.panel'?['help','settings','connect','paused','lobby','results','errorPanel'].map(k=>elements[k]):[]}};
+      addEventListener:dummy,querySelectorAll:s=>s==='.panel'?panels:[]}};
   ctx.window=ctx;
+  let race,net;
   for(const [,path] of html.matchAll(/<script src="([^"]+)"/g)){
-    if(path==='src/game.js'){ctx.gpu=()=>({});ctx.Renderer=()=>dummy;}
+    if(path==='src/game.js'){
+      ctx.gpu=()=>({});ctx.Renderer=()=>dummy;
+      const create=ctx.City.create,seedRandom=()=>{let v=137;return ()=>{v=(Math.imul(v,1664525)+1013904223)>>>0;return v/4294967296;};};
+      ctx.City.create=(n,p,_r,m,b,pair)=>{net=n;race=create(n,p,seedRandom(),m,b,pair);return race;};
+    }
     runInNewContext(read(path),ctx);
   }
   assert.equal(elements.loading.hidden,true);
   assert.equal(elements.colors.children.length,6);
+  assert.equal(elements.multi,undefined);
+  assert.equal(elements.inspection,undefined);
+  elements.carModel.value="m3";elements.carModel.onchange();
   elements.tune.onclick();assert.equal(elements.settings.hidden,false);
-  assert.equal(elements.shake.value,'70');
   for(const key of ['shake','engine','effects']){
     elements[key].value='0';elements[key].oninput();assert.equal(elements[key+'Value'].textContent,'0 %');
   }
   elements.toggleSound.onclick();assert.equal(elements.toggleSound.textContent,'Activer le son');
   elements.toggleSound.onclick();elements.closeSettings.onclick();assert.equal(elements.home.hidden,false);
-  elements.multi.onclick();assert.equal(elements.offline.hidden,false);
-  elements.solo.onclick();assert.equal(elements.hud.hidden,false);
-  events.keydown({code:'ArrowUp',target:{},preventDefault:dummy});
+  elements.solo.onclick();assert.equal(elements.hud.hidden,false);assert.equal(race.cars.length,4);
+  assert.equal(race.cars[0].model,'m3');
+  const [a,b]=[race.city.from,race.city.to];
+  assert.notEqual(a,b);assert.ok(net.roads.length>50000);
   let i=1;const frame=()=>callbacks.shift()(100*i++);
-  for(;i<80;)frame();
-  assert.ok(+elements.speed.textContent>20);
+  for(;i<35;)frame();
+  assert.equal(elements.lap.textContent,'ALLER · 1/2');
+  events.keydown({code:'KeyM',target:{},preventDefault:dummy});
+  frame();assert.equal(elements.mapLabel.textContent,'RÉSEAU ROUTIER');
+  events.keydown({code:'Escape',target:{}});frame();assert.equal(elements.mapLabel.textContent,'RUES À PROXIMITÉ');
   elements.pause.onclick();assert.equal(elements.paused.hidden,false);
   const clock=elements.clock.textContent;
   elements.tuneRace.onclick();frame();assert.equal(elements.settings.hidden,false);
-  events.keydown({code:'Escape'});frame();
-  assert.equal(elements.paused.hidden,false);assert.equal(elements.clock.textContent,clock);
-  elements.inspectRace.onclick();frame();
-  assert.equal(elements.inspection.hidden,false);assert.equal(elements.driverName.textContent,'Toi');
-  elements.nextDriver.onclick();elements.spinRight.onclick();frame();
-  assert.equal(elements.driverName.textContent,'Inès');assert.equal(elements.clock.textContent,clock);
-  events.keydown({code:'Escape'});assert.equal(elements.paused.hidden,false);
-  elements.resume.onclick();elements.restart.onclick();
-  events.keydown({code:'ArrowUp',target:{},preventDefault:dummy});
-  for(;i<2000&&elements.results.hidden;)frame();
+  events.keydown({code:'Escape',target:{}});frame();assert.equal(elements.paused.hidden,false);assert.equal(elements.clock.textContent,clock);
+  elements.resume.onclick();elements.restart.onclick();assert.equal(race.city.from,a);assert.equal(race.city.to,b);
+  for(let j=0;j<40;j++)frame();
+  // Position fixture at actual checkpoint; end-to-end AI navigation is tested separately.
+  const car=race.cars[0];[car.cityX,car.cityZ]=net.nodes[b];car.worldVX=car.worldVZ=0;frame();
+  assert.equal(car.cityPassed,true);assert.equal(elements.lap.textContent,'RETOUR · 2/2');
+  [car.cityX,car.cityZ]=net.nodes[a];car.worldVX=car.worldVZ=0;frame();
   assert.equal(elements.results.hidden,false);assert.equal(elements.scores.children.length,4);
-  elements.inspectFinish.onclick();frame();elements.prevDriver.onclick();frame();
-  assert.equal(elements.driverName.textContent,'Yanis');
-  elements.closeInspect.onclick();assert.equal(elements.results.hidden,false);
+  elements.again.onclick();assert.equal(race.city.from,a);assert.equal(race.city.to,b);
 });

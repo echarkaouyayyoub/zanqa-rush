@@ -1,9 +1,10 @@
 // One original car, twelve sparse displacement fields. Positions refer to the
 // pristine mesh, so snapshot order and repainting never accumulate distortion.
 function makeDamageRig(stock) {
+  const model=stock.model??"zr27";
   const fixed=new Set([...stock.wheels,...stock.panes.flat()]);
   const targets=Array.from({length:12},()=>[]);
-  const mounts=[[-.65,.675,2.23],[.65,.675,2.23],[-.645,.28,2.31],[.645,.28,2.31]];
+  const mounts=model==="zr27"?[[-.65,.675,2.23],[.65,.675,2.23],[-.645,.28,2.31],[.645,.28,2.31]]:modelAnchors(model);
   const memo=new Map();
   for(let i=0;i<stock.data.length;i+=10){
     if(fixed.has(Math.floor(i/30)))continue;
@@ -13,7 +14,7 @@ function makeDamageRig(stock) {
     if(!weights){
       weights=[];
       for(let k=0;k<12;k++){
-        const delta=crushZone(x,y,z,k);
+        const delta=modelCrushZone(x,y,z,k,model);
         if(delta.some(v=>Math.abs(v)>.00001))weights.push([k,delta]);
       }
       memo.set(key,weights);
@@ -22,7 +23,8 @@ function makeDamageRig(stock) {
   }
   return {
     targets:targets.map(a=>Float32Array.from(a)),
-    anchors:mounts.map(p=>targets.map((_,i)=>crushZone(...p,i).slice(0,3))),
+    anchors:mounts.map(p=>targets.map((_,i)=>modelCrushZone(...p,i,model).slice(0,3))),
+    model,
     panes:stock.panes,
     replacements:new Map()
   };
@@ -67,7 +69,7 @@ function damagedCar(stock,rig,car) {
     const origin=car.origins[pane],key=9*pane+3*(stage-1)+origin;
     if(!rig.replacements.has(key)){
       const m=new Mesh(3);
-      buildDamageGlass(m,pane,stage,origin);
+      buildDamageGlass(m,pane,stage,origin,rig.model);
       rig.replacements.set(key,new Float32Array(m.data));
     }
     const patch=rig.replacements.get(key);
@@ -96,22 +98,24 @@ function damagedCar(stock,rig,car) {
 // Do not key damaged cars by paint. Two players may have chosen the same paint.
 // Up to four replaceable body + exhaust buffers are retained across rematches.
 function garage(driver,thruster,flame) {
-  const paints=new Map(),slots=[];
-  let rig;
+  const paints=new Map(),slots=[],rigs=new Map();
   return c=>{
-    if(!paints.has(c.color)){
+    const model=carId(c.model),color=c.color??'#ff5526',key=model+'/'+color;
+    const jetSource=thruster.data?thruster:thruster[model];
+    const stockFlame=thruster.data?flame:flame[model];
+    if(!paints.has(key)){
       const stock=new Mesh(3);
-      buildCar(stock,c.color);
-      rig??=makeDamageRig(stock);
-      paints.set(c.color,{stock,body:driver.upload(stock),flame});
+      buildCar(stock,color,model);
+      if(!rigs.has(model))rigs.set(model,makeDamageRig(stock));
+      paints.set(key,{stock,body:driver.upload(stock),flame:stockFlame});
     }
-    const clean=paints.get(c.color);
+    const clean=paints.get(key);
     if(!c.dents||(!c.dents.some(Boolean)&&!c.glass.some(Boolean)))return clean;
-    const signature=[c.color,...c.dents,...c.glass,...c.origins].join('/');
+    const signature=[key,...c.dents,...c.glass,...c.origins].join('/');
     if(slots[c.slot]?.signature===signature)return slots[c.slot];
-    const {data,mounts}=damagedCar(clean.stock,rig,c);
+    const {data,mounts}=damagedCar(clean.stock,rigs.get(model),c);
     const body=driver.upload({data,replace:2*c.slot});
-    const jet=new Float32Array(thruster.data);
+    const jet=new Float32Array(jetSource.data);
     for(let i=0;i<jet.length;i+=10){
       const offset=mounts[jet[i]<0?2:3];
       for(let j=0;j<3;j++)jet[i+j]+=offset[j];

@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="src/game.css">
 </head>
 <body>
-<canvas id="scene" aria-label="Course 3D à El Jadida"></canvas>
+<canvas id="scene" aria-label="Course 3D dans les rues d’El Jadida"></canvas>
 <div id="shade"></div>
 <svg id="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="next" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
@@ -32,45 +32,43 @@
   <div class="hero">
     <div class="location"><svg viewBox="0 0 30 20"><rect fill="#ce2936" width="30" height="20"/><path fill="none" stroke="#005f43" stroke-width="1.4" d="m15 4 3.52 10.85-9.23-6.7h11.42l-9.23 6.7z"/></svg> El Jadida <span>/</span> <span class="country">Maroc</span></div>
     <h1 aria-label="ZANQA RUSH">ZANQA<br><b>RUSH</b><i></i><i></i><i></i></h1>
-    <div class="trackInfo">La Corniche <em></em> 1,91 km <em></em> 2 tours</div>
+    <div id="trackInfo" class="trackInfo">Course A → B → A</div>
+    <p class="intro">Deux points. Quatre pilotes. Toutes les rues sont à toi.</p>
     <div class="actions">
-      <button id="city" class="btn primary" hidden><svg><use href="#flag"/></svg>El Jadida · Ville<svg><use href="#next"/></svg></button>
-      <button id="solo" class="btn primary"><svg><use href="#flag"/></svg>Course rapide<svg><use href="#next"/></svg></button>
-      <button id="multi" class="btn"><svg><use href="#wifi"/></svg>Multijoueur <small>Wi-Fi</small></button>
+      <button id="solo" class="btn primary"><svg><use href="#flag"/></svg>Lancer la course<svg><use href="#next"/></svg></button>
     </div>
-    <div id="best"></div>
+    <div id="best">Réseau réel · OpenStreetMap</div>
   </div>
-  <div id="garage"><div class="overline">ZR–27 <span>/</span> Peinture</div><div id="colors"></div></div>
+  <div id="garage">
+    <label class="overline" for="carModel">Choisir une voiture</label>
+    <select id="carModel" aria-label="Modèle de voiture">
+      <option value="golf">Volkswagen Golf GTI VII</option>
+      <option value="m3">BMW M3 E46</option>
+      <option value="mustang">Ford Mustang GT S550</option>
+    </select>
+    <div id="colors"></div>
+  </div>
+  <a id="mapCredit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors · ODbL</a>
 </main>
 <section id="hud" hidden>
   <div id="pace"><b id="rank"></b><div><small id="lap"></small><div id="sector"></div></div></div>
   <div id="clock"></div>
+  <div id="navigation"><span id="bearing" aria-hidden="true">↑</span><div><small id="destination">POINT B</small><b id="targetDistance">—</b><span id="targetCaption">à vol d’oiseau</span></div></div>
   <button id="pause" class="icon" title="Pause" aria-label="Pause"><svg><use href="#pauseMark"/></svg></button>
   <div id="signal"></div>
   <div id="message"></div>
-  <canvas id="map" width="400" height="400" aria-label="Position des pilotes"></canvas>
-  <button id="mapToggle" class="icon" hidden aria-label="Agrandir la carte" aria-pressed="false" title="Carte (M)">M</button>
-  <a id="osmCredit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" hidden>© OpenStreetMap</a>
+  <div id="mapPanel"><canvas id="map" width="640" height="640" aria-label="Carte routière et position des quatre pilotes"></canvas><div class="mapbar"><span id="mapLabel">RUES À PROXIMITÉ</span><button id="mapToggle" title="Carte (M)" aria-label="Agrandir la carte" aria-pressed="false">M · Carte</button></div></div>
+  <span id="hudMapCredit">© OpenStreetMap contributors</span>
   <div id="speedo"><div><b id="speed">0</b> km/h</div><div id="gauge"><div id="bar"></div></div><small id="charge">NITRO</small></div>
-  <div id="keys">↑ Accélérer　 ↓ Freiner　 ← → Tourner　 Espace Déraper　 Maj Nitro</div>
+  <div id="keys">↑ Accélérer · ↓ Freiner / reculer · ← → Tourner · M Carte</div>
   <div id="touch">
     <div><button data-key="left" aria-label="Gauche">‹</button><button data-key="right" aria-label="Droite">›</button></div>
     <div><button data-key="drift">Drift</button><button data-key="nitro">Nitro</button><button data-key="brake">Frein</button><button data-key="gas">Gaz</button></div>
   </div>
 </section>
-<section id="inspection" hidden aria-label="Inspection des dégâts">
-  <div id="condition"><small>État de la voiture</small><b id="bodyStatus"></b></div>
-  <button id="closeInspect" class="btn">Retour</button>
-  <button class="btn" id="spinLeft" aria-label="Pivoter à gauche">‹</button>
-  <button class="btn" id="spinRight" aria-label="Pivoter à droite">›</button>
-  <div id="drivers"><button class="btn" id="prevDriver" aria-label="Pilote précédent">‹</button>
-    <div><small id="driverCount"></small><b id="driverName"></b></div>
-    <button class="btn" id="nextDriver" aria-label="Pilote suivant">›</button>
-  </div>
-</section>
 <div id="overlay" hidden>
   <section class="panel" id="settings" hidden>
-    <small>ZR–27　 /　 Réglages</small>
+    <small>Garage　 /　 Réglages</small>
     <h2>Son et effets</h2>
     <label for="engine">Moteurs <output id="engineValue" for="engine"></output></label>
     <input type="range" id="engine" min="0" max="100" step="5">
@@ -82,55 +80,30 @@
     <button class="btn primary" id="closeSettings">Retour</button>
   </section>
   <section class="panel" id="help" hidden>
-    <small>ZR–27　 /　 Pilotage</small>
+    <small>El Jadida　 /　 Pilotage</small>
     <h2>Commandes</h2>
     <div class="pair">Accélérer et freiner <b>↑ ↓　ou　Z S</b></div>
     <div class="pair">Tourner <b>← →　ou　Q D</b></div>
     <div class="pair">Déraper en virage <b>Espace</b></div>
     <div class="pair">Activer la nitro <b>Maj ou N</b></div>
     <div class="pair">Menu de course <b>Échap</b></div>
-    <p>Sur mobile, garde le doigt sur <strong>Gaz</strong> et tourne avec l’autre pouce. Pour remplir la nitro, dérape en virage ou vise les losanges turquoise.</p>
+    <p>Rejoins le point B, puis reviens à A par les rues de ton choix. Maintiens le frein à l’arrêt pour reculer. Appuie sur M pour afficher toute la carte. Sur mobile, utilise les commandes à deux doigts.</p>
     <button class="btn primary back">Compris</button>
   </section>
-  <section class="panel" id="connect" hidden>
-    <small>Wi-Fi local　 /　 2 à 4 pilotes</small>
-    <h2>Entre amis</h2>
-    <div id="offline">
-      <p>Sur un ordinateur, ouvre le dossier du projet et lance le serveur avec <code>node server.mjs</code>.</p>
-      <p>Sur chaque appareil, ouvre l’adresse Wi-Fi affichée par le serveur. Crée un salon et partage son code avec tes amis.</p>
-      <p>Le mode solo fonctionne aussi directement dans ce fichier.</p>
-    </div>
-    <div id="online">
-      <label for="name">Ton pseudo</label>
-      <input id="name" maxlength="20" autocomplete="off" placeholder="Pilote">
-      <button id="create" class="btn primary">Créer un salon</button>
-      <div class="join"><input id="code" maxlength="4" placeholder="CODE" aria-label="Code du salon" autocomplete="off"><button class="btn" id="join">Rejoindre</button></div>
-    </div>
-    <button class="flat back">Retour</button>
-  </section>
-  <section class="panel" id="lobby" hidden>
-    <small>Code du salon</small><h2 id="room"></h2>
-    <p>Sur le même Wi-Fi, ouvre cette adresse puis saisis le code dans Multijoueur.</p>
-    <div id="addresses"></div>
-    <div id="seats"></div>
-    <button id="start" class="btn primary">Lancer la course</button>
-    <button class="flat back">Quitter le salon</button>
-  </section>
   <section class="panel" id="paused" hidden>
-    <small>El Jadida　 /　 La Corniche</small>
+    <small>El Jadida · A → B → A</small>
     <h2 id="stopTitle">Pause</h2>
-    <p id="stopHint">Vise les losanges turquoise pour recharger la nitro.</p>
+    <p id="stopHint">Rejoins la balise active par l’itinéraire de ton choix.</p>
     <button id="resume" class="btn primary">Reprendre</button>
-    <button class="btn" id="inspectRace">Voir les dégâts</button>
     <button class="btn" id="tuneRace">Son et effets</button>
     <button id="restart" class="btn">Recommencer</button>
     <button class="flat back">Quitter la course</button>
   </section>
   <section class="panel" id="results" hidden>
-    <small>Classement　 /　 La Corniche</small><h2 id="outcome">Arrivée</h2>
+    <small>Classement　 /　 El Jadida</small><h2 id="outcome">Arrivée</h2>
     <div id="scores"></div><p id="record"></p>
-    <button id="again" class="btn primary">Revanche</button>
-    <button class="btn" id="inspectFinish">Voir les dégâts</button>
+    <button id="again" class="btn primary">Revanche · mêmes points</button>
+    <button class="btn" id="newPoints">Nouveaux points</button>
     <button class="flat back">Menu principal</button>
   </section>
   <section class="panel" id="errorPanel" hidden><h2>Oups !</h2><p id="failure"></p><button class="btn primary" id="reload">Recharger</button></section>
@@ -144,13 +117,17 @@
 <script src="src/bodywork.js"></script>
 <script src="src/damage.js"></script>
 <script src="src/medina.js"></script>
+<script src="src/coast.js"></script>
+<script src="src/geoworld.js"></script>
 <script src="src/world.js"></script>
 <script src="src/city-world.js"></script>
+<script src="src/light.js"></script>
+<script src="src/atmosphere.js"></script>
+<script src="src/finish.js"></script>
 <script src="src/shaders.js"></script>
 <script src="src/effects.js"></script>
 <script src="src/renderer.js"></script>
 <script src="src/audio.js"></script>
-<script src="src/lan.js"></script>
 <script src="src/game.js"></script>
 </body>
 </html>

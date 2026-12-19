@@ -208,6 +208,16 @@
 
   // Distances are track metres. Wrapped offsets keep a lapped rival audible at the line.
   const gap = (s, length) => s - Math.round(s / length) * length;
+  // Urban race coordinates are metric, independent of the previous circuit.
+  const relativePosition=(c,me,length,side=0,forward=0)=>{
+    if(Number.isFinite(c.cityX)&&Number.isFinite(me.cityX)){
+      const h=c.heading||0,m=me.heading||0;
+      const x=c.cityX-me.cityX+Math.cos(h)*side-Math.sin(h)*forward;
+      const z=c.cityZ-me.cityZ-Math.sin(h)*side-Math.cos(h)*forward;
+      return [x*Math.cos(m)-z*Math.sin(m),-x*Math.sin(m)-z*Math.cos(m)];
+    }
+    return [c.x-me.x+side,gap(c.s+forward-me.s,length)];
+  };
   const stereo = (dx, ds) => .94 * dx / Math.hypot(2, dx, .36 * ds);
   const falloff = distance => unit((55 - distance) / 15) / (1 + (distance / 13) ** 1.6);
 
@@ -224,10 +234,11 @@
     const rev = speed / limits[v.gear];
     const load = c.stun > 0 ? .05 : shift ? (v.down ? .72 : .06) :
       c.brake ? .1 : c.boost ? 1.16 : c.gas ? 1 : .27;
-    // Four-stroke, four cylinders. A short lift on upshifts, throttle blip on downshifts.
+    // Synthetic four-stroke firing cadence; different model-specific engine layouts.
     const rpm = 940 + 5500 * rev + 430 * load + (c.drift ? 310 : 0) +
       (shift && v.down ? 380 : 0) + Math.sin(33 * t) * (32 - 20 * rev);
-    const firing = rpm / 30 * v.tuning * doppler;
+    const cylinders = c.model==="m3"?6:c.model==="mustang"?8:4;
+    const firing = rpm*cylinders/120*v.tuning*doppler;
     smooth(v.body, firing, shift ? .028 : .058);
     smooth(v.rasp, firing * 1.503 + .55, .05);
     smooth(v.induction.gain, .12 + .35 * load);
@@ -251,7 +262,7 @@
     if (local) {
       smooth(v.rush.level, .28 * fast ** 1.6, .13);
       smooth(v.rush.hz, 340 + 560 * fast);
-      if (v.edgePan.pan) smooth(v.edgePan.pan, .76 * Math.sign(c.x));
+      if (v.edgePan.pan) smooth(v.edgePan.pan, .76 * Math.sign(c.x||0));
     } else {
       // Continuous pass-by envelope follows separation even when snapshots skip the crossing.
       const near = unit(1 - Math.abs(ds) / 17);
@@ -261,15 +272,15 @@
       for (const node of [v.enginePan, v.roadPan]) if (node.pan) smooth(node.pan, side, .028);
     }
     // The alternating kerb blocks follow the 640 road sections in world.js.
-    const shoulder = unit((Math.abs(c.x) - (globalThis.Sim?.half ?? 8.6) + 1.74) / .58);
-    const grinding = unit(c.grind || 0) * (.88 + .12 * Math.sin(c.s * 3.3));
+    const shoulder = Number.isFinite(c.cityX) ? 0 : unit((Math.abs(c.x) - (globalThis.Sim?.half ?? 8.6) + 1.74) / .58);
+    const grinding = unit(c.grind || 0) * (.88 + .12 * Math.sin((c.s||0) * 3.3));
     smooth(v.edge.gain, level * rolling);
     smooth(v.bumps, Math.max(2, c.v * 640 / length));
     smooth(v.kerb.gain, .12 * shoulder, .02);
     smooth(v.scrape.level, .46 * grinding, .023);
     smooth(v.scrape.hz, 960 + 1200 * fast + 180 * flutter);
     smooth(v.metal.level, .36 * grinding, .023);
-    smooth(v.metal.hz, 2030 + 780 * fast + 265 * Math.sin(c.s * .87));
+    smooth(v.metal.hz, 2030 + 780 * fast + 265 * Math.sin((c.s||0) * .87));
   }
 
   function play(source, destination, delay, duration, level) {
@@ -331,7 +342,7 @@
     let level = .14 + .065 * cue;
     if (car.id !== me.id) {
       const forward = pane === 0 ? 1 : pane === 1 ? -1 : -origin;
-      const dx = car.x - me.x + position, ds = gap(car.s + forward - me.s, length);
+      const [dx,ds] = relativePosition(car,me,length,position,forward);
       const distanceGain = .63 * falloff(Math.hypot(dx, ds));
       if (distanceGain < .025) return;
       level *= distanceGain;
@@ -367,7 +378,7 @@
       lastLocal = time;
       crash(hit, 1, hit.side * (hit.end ? .34 : .7));
     } else {
-      const ds = gap(hit.s - me.s, length), dx = hit.x - me.x;
+      const [dx,ds] = Number.isFinite(me.cityX) ? relativePosition(car,me,length) : [hit.x-me.x,gap(hit.s-me.s,length)];
       const level = .63 * falloff(Math.hypot(ds, dx));
       if (level < .025 || time - lastRemote < .17) return;
       lastRemote = time;
@@ -381,14 +392,14 @@
     if (audible) {
       mixer();
       const s = me.s - Math.floor(me.s / length) * length;
-      smooth(mix.wet.gain, me.cityX === undefined && s >= 765 && s < 940 ? 1 : 0, .078);
+      smooth(mix.wet.gain, !Number.isFinite(me.cityX) && !globalThis.Sim?.map && s >= 765 && s < 940 ? 1 : 0, .078);
     }
     incident(me, me, time, length, audible);
     for (const c of cars) {
       const local = c.id === me.id;
       if (!local) incident(c, me, time, length, audible);
       if (!audible || c.finish != null || !Number.isFinite(c.v)) continue;
-      const ds = gap(c.s - me.s, length), dx = c.x - me.x;
+      const [dx,ds] = relativePosition(c,me,length);
       const distance = Math.hypot(dx, ds);
       let v = voices.get(c.id);
       if (distance > (v ? 63 : 55)) continue;
@@ -397,8 +408,11 @@
         voices.set(c.id, v);
       }
       v.present = true;
-      const relative = me.v - c.v;
-      const doppler = 1 + relative * ds / (343 * Math.hypot(3, distance));
+      const urban=Number.isFinite(me.cityX)&&Number.isFinite(c.cityX);
+      const h=me.heading||0;
+      const dvx=(me.worldVX||0)-(c.worldVX||0),dvz=(me.worldVZ||0)-(c.worldVZ||0);
+      const relative=urban ? -dvx*Math.sin(h)-dvz*Math.cos(h) : me.v-c.v;
+      const doppler = 1 + (relative * ds + (urban ? (dvx*Math.cos(h)-dvz*Math.sin(h))*dx : 0)) / (343 * Math.hypot(3, distance));
       const level = local ? 1 : .54 * falloff(distance);
       const speed = Math.max(0, Math.min(260, c.v * 3.6));
       motorSound(v, c, speed, level, doppler);

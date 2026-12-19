@@ -6,16 +6,16 @@ signal frame(packet: Dictionary)
 signal failed(message: String)
 
 const PORT := 28742
-const FORMAT := 3
+const FORMAT := 6
 const LIMIT := 4
 const TIMEOUT := 8000
 const STEP := 1.0 / 60.0
-# Wire order for FORMAT 3. Send the full damage history with every car, even
+# Wire order for FORMAT 6. Send the full damage history with every car, even
 # when the event that caused it has already been superseded or lost.
 const CAR_FIELDS := [
-	"id", "name", "color", "bot", "slot", "s", "x", "v", "vx", "turn", "charge",
+	"id", "name", "color", "model", "bot", "slot", "s", "x", "v", "vx", "turn", "charge",
 	"gas", "brake", "boost", "drift", "wall", "hit", "grind", "touching", "yawKick",
-	"stun", "tile", "spark", "finish", "lapTime", "split", "dents", "glass", "origins"
+	"pose", "stun", "tile", "spark", "finish", "lapTime", "split", "dents", "glass", "origins"
 ]
 const IMPACT_FIELDS := ["id", "at", "kind", "power", "side", "end", "s", "x", "zone", "pane", "fracture"]
 
@@ -48,7 +48,7 @@ func local_ips() -> PackedStringArray:
 	return result
 
 
-func host_room(nickname: String, color: String) -> void:
+func host_room(nickname: String, color: String, model := "zr27") -> void:
 	leave()
 	_peer = ENetMultiplayerPeer.new()
 	if _peer.create_server(PORT, LIMIT - 1) != OK:
@@ -57,11 +57,11 @@ func host_room(nickname: String, color: String) -> void:
 	_hosting = true
 	_peer.peer_connected.connect(_connected)
 	_peer.peer_disconnected.connect(_disconnected)
-	_add_player("1", nickname, color)
+	_add_player("1", nickname, color, model)
 	_broadcast(true)
 
 
-func join_room(ip: String, nickname: String, color: String) -> void:
+func join_room(ip: String, nickname: String, color: String, model := "zr27") -> void:
 	leave()
 	var address := ip.strip_edges()
 	if not address.is_valid_ip_address():
@@ -71,7 +71,7 @@ func join_room(ip: String, nickname: String, color: String) -> void:
 	if _peer.create_client(address, PORT) != OK:
 		_stop("Impossible de rejoindre l’hôte. Vérifie le Wi-Fi.")
 		return
-	_hello = {"kind": "join", "version": FORMAT, "name": nickname.left(20), "color": color}
+	_hello = {"kind": "join", "version": FORMAT, "name": nickname.left(20), "color": color, "model": model, "map": _sim.map.get("id","legacy") if _sim.map else "legacy"}
 	_last_frame = Time.get_ticks_msec()
 
 
@@ -126,7 +126,7 @@ func _disconnected(id: int) -> void:
 	_gone.append(id)
 
 
-func _add_player(id: String, nickname: String, requested: String) -> void:
+func _add_player(id: String, nickname: String, requested: String, model := "zr27") -> void:
 	var free: Array = Array(_sim.colors).duplicate()
 	for player: Dictionary in _players:
 		free.erase(player.color)
@@ -134,7 +134,7 @@ func _add_player(id: String, nickname: String, requested: String) -> void:
 	var label := nickname.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges().left(20)
 	if label.is_empty():
 		label = "Pilote %d" % (_players.size() + 1)
-	_players.append({"id": id, "name": label, "color": paint})
+	_players.append({"id": id, "name": label, "color": paint, "model": model if model in ["golf","m3","mustang","zr27"] else "zr27"})
 
 
 func _remove_player(id: int) -> void:
@@ -157,7 +157,10 @@ static func _pack_state(state: Dictionary) -> Dictionary:
 	for car: Dictionary in state.cars:
 		var row := []
 		for key: String in CAR_FIELDS:
-			row.append(car[key])
+			if key == "pose":
+				row.append(PackedFloat32Array([car.pitch, car.roll, car.ride, car.wheelDistance, car.heading, car.steerAngle]))
+			else:
+				row.append(car[key])
 		var impact := []
 		if car.impact != null:
 			for key: String in IMPACT_FIELDS:
@@ -187,7 +190,18 @@ static func _unpack_state(state: Dictionary) -> bool:
 		for i in CAR_FIELDS.size():
 			car[CAR_FIELDS[i]] = row[i]
 		# These indices select the vertex fields and precomputed glass meshes.
-		if not _valid_damage(car.dents,12,100) or not _valid_damage(car.glass,4,3) or not _valid_damage(car.origins,4,2):
+		if car.model not in ["golf","m3","mustang","zr27"] or not _valid_damage(car.dents,12,100) or not _valid_damage(car.glass,4,3) or not _valid_damage(car.origins,4,2):
+			return false
+		var pose: Variant = car.pose
+		if not pose is PackedFloat32Array or pose.size() != 6:
+			return false
+		for i in 6:
+			if not is_finite(pose[i]):
+				return false
+			car[["pitch","roll","ride","wheelDistance","heading","steerAngle"][i]] = float(pose[i])
+		car.erase("pose")
+		if absf(car.pitch) > .066 or absf(car.roll) > .061 or absf(car.ride) > .066001 or car.wheelDistance < 0.0 \
+			or absf(car.heading) > 1.050001 or absf(car.steerAngle) > .480001:
 			return false
 		var impact: Variant = row.back()
 		if not impact is Array:
@@ -234,7 +248,11 @@ func _broadcast(reliable: bool) -> void:
 			_send(int(player.id), packet, reliable)
 	packet.id = "1"
 	# UI interpolation must not mutate the host's authoritative state.
-	packet.state = null if _race.is_empty() else _race
+	# The local presentation receives exactly the same snapshot fields and
+	# visual precision as remote clients. Spring velocities stay on the host.
+	if packet.state != null and not _unpack_state(packet.state):
+		push_error("Invalid authoritative visual state")
+		return
 	frame.emit(packet.duplicate(true))
 
 
@@ -260,17 +278,17 @@ func input_controls(controls: Dictionary) -> void:
 
 func _from_client(sender: int, packet: Dictionary) -> void:
 	if _pending.has(sender):
-		if packet.get("kind") != "join" or packet.get("version") != FORMAT:
+		if packet.get("kind") != "join" or packet.get("version") != FORMAT or packet.get("map") != (_sim.map.get("id","legacy") if _sim.map else "legacy"):
 			_send(sender, {"kind": "error", "message": "Versions incompatibles. Utilise la même version du jeu que l’hôte."}, true)
 			return
 		if not _race.is_empty() and _race.phase != "finished":
 			_send(sender, {"kind": "error", "message": "Course en cours. Attends l’arrivée."}, true)
 			return
-		if not packet.get("name") is String or not packet.get("color") is String or _players.size() >= LIMIT:
+		if not packet.get("name") is String or not packet.get("color") is String or packet.get("model") not in ["golf","m3","mustang","zr27"] or _players.size() >= LIMIT:
 			return
 		_pending.erase(sender)
 		_race = {}
-		_add_player(str(sender), packet.name, packet.color)
+		_add_player(str(sender), packet.name, packet.color, packet.model)
 		_broadcast(true)
 		return
 	if packet.get("kind") != "input" or packet.get("round") != _round:

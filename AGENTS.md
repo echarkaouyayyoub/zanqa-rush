@@ -11,9 +11,14 @@ Pour chaque tâche, lire la fiche correspondante dans `.agents/skills/`. En cas 
 | Wi-Fi local, salons et classement | [zanqa-reseau](.agents/skills/zanqa-reseau/SKILL.md) |
 | Bruitages, moteur et interruptions | [zanqa-audio](.agents/skills/zanqa-audio/SKILL.md) |
 | Ergonomie et tests de régression | [zanqa-tests](.agents/skills/zanqa-tests/SKILL.md) |
+| Amélioration continue, R&D et audit | [zanqa-innovation](.agents/skills/zanqa-innovation/SKILL.md) |
 | Recherche de compatibilité et exports | [zanqa-export](.agents/skills/zanqa-export/SKILL.md) |
 
 Utiliser la [sélection technique](docs/skills.md) comme référence. Les guides sont liés à une révision précise. Les tests de ce dépôt sont autonomes. Relire le code d’un nouvel outil avant son utilisation.
+
+## Agent d’amélioration continue — obligatoire à chaque cycle
+
+Au début et à la fin de chaque cycle de développement, attribuer un audit à l’agent `zanqa-innovation` (voir [carnet d’innovation](docs/innovation.md)). Il formule au moins trois propositions complémentaires, notamment une physique, une graphique/performance et une originale de gameplay. Évaluer les propositions et travailler en parallèle si la demande du joueur le permet, puis consigner les décisions et les vérifications. Cet agent intervient lors des sessions actives, pas en arrière-plan entre deux sessions.
 
 ## Validation
 
