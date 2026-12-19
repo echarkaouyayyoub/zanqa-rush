@@ -167,8 +167,17 @@ static func _pack_state(state: Dictionary) -> Dictionary:
 	return packed
 
 
+static func _valid_damage(values: Variant, count: int, limit: int) -> bool:
+	if not values is Array or values.size() != count:
+		return false
+	for value: Variant in values:
+		if not value is int or value < 0 or value > limit:
+			return false
+	return true
+
+
 static func _unpack_state(state: Dictionary) -> bool:
-	if not state.get("cars") is Array or state.cars.size() > LIMIT:
+	if not state.get("cars") is Array or state.cars.is_empty() or state.cars.size() > LIMIT:
 		return false
 	var cars := []
 	for row: Variant in state.cars:
@@ -177,6 +186,9 @@ static func _unpack_state(state: Dictionary) -> bool:
 		var car := {"impact": null}
 		for i in CAR_FIELDS.size():
 			car[CAR_FIELDS[i]] = row[i]
+		# These indices select the vertex fields and precomputed glass meshes.
+		if not _valid_damage(car.dents,12,100) or not _valid_damage(car.glass,4,3) or not _valid_damage(car.origins,4,2):
+			return false
 		var impact: Variant = row.back()
 		if not impact is Array:
 			return false
@@ -186,6 +198,12 @@ static func _unpack_state(state: Dictionary) -> bool:
 			car.impact = {}
 			for i in IMPACT_FIELDS.size():
 				car.impact[IMPACT_FIELDS[i]] = impact[i]
+			if not car.impact.zone is int or not car.impact.pane is int or not car.impact.fracture is int:
+				return false
+			if car.impact.zone < 0 or car.impact.zone > 11 or car.impact.pane < -1 or car.impact.pane > 3:
+				return false
+			if car.impact.fracture < 0 or car.impact.fracture > 3:
+				return false
 		cars.append(car)
 	state.cars = cars
 	return true

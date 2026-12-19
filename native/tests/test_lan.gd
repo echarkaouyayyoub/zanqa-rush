@@ -130,6 +130,13 @@ func _run() -> void:
 		push_error("Expected two contacts in the dropped snapshot")
 		quit(1)
 		return
+	for key in ["dents","glass","origins"]:
+		var invalid: Dictionary = delayed.state.duplicate(true)
+		invalid.cars[0][TestLan.CAR_FIELDS.find(key)][0] = 101
+		if TestLan._unpack_state(invalid):
+			push_error("Invalid damage field accepted: " + key)
+			quit(1)
+			return
 	var dropped: Dictionary = delayed.state.duplicate(true)
 	if not TestLan._unpack_state(dropped):
 		push_error("Could not decode the dropped race frame")
