@@ -6,7 +6,7 @@ signal frame(packet: Dictionary)
 signal failed(message: String)
 
 const PORT := 28742
-const FORMAT := 1
+const FORMAT := 2 # Includes host-authored impact events and recovery state.
 const LIMIT := 4
 const TIMEOUT := 8000
 const STEP := 1.0 / 60.0
@@ -193,7 +193,7 @@ func input_controls(controls: Dictionary) -> void:
 func _from_client(sender: int, packet: Dictionary) -> void:
 	if _pending.has(sender):
 		if packet.get("kind") != "join" or packet.get("version") != FORMAT:
-			_send(sender, {"kind": "error", "message": "Versions du jeu incompatibles."}, true)
+			_send(sender, {"kind": "error", "message": "Versions incompatibles. Utilise la même version du jeu que l’hôte."}, true)
 			return
 		if not _race.is_empty() and _race.phase != "finished":
 			_send(sender, {"kind": "error", "message": "Course en cours. Attends l’arrivée."}, true)

@@ -129,8 +129,13 @@ test('The server simulates both clients, ignores forged distances and accepts a 
 });
 
 test('Inputs are validated, expire on silence and stop at a disconnected stream', async t => {
+  let accepted;
   const { client, post } = await serve(t, {
-    ...Sim, create(players) { return { ...Sim.create(players), time: 0 }; }
+    ...Sim, create(players) { return { ...Sim.create(players), time: 0 }; },
+    step(state, inputs, dt) {
+      accepted ??= inputs[state.cars[0].id];
+      Sim.step(state, inputs, dt);
+    }
   });
   const response = await post('create', { name: 'Lina' });
   const reader = response.body.getReader();
@@ -144,14 +149,64 @@ test('Inputs are validated, expire on silence and stop at a disconnected stream'
   const input = { gas: true, brake: false, drift: false, nitro: false, steer: 0 };
   assert.equal((await post('input', { token, input: { ...input, steer: 2 } })).status, 400);
   assert.equal((await post('input', { token, input: { ...input, gas: 'on' } })).status, 400);
-  assert.equal((await post('input', { token, input, time: 1000, s: 9999999 })).status, 204);
+  // Bypass the browser's input filter and verify what actually reaches the simulation.
+  const forged = { time: 1000, s: 9999999, x: 8, finish: 1, impactSeq: 42,
+    impact: { id: 42, kind: 'wall', power: 1 }, grind: 1, yawKick: 2, stun: 9 };
+  assert.equal((await post('input', { token, ...forged, input: { ...input, ...forged } })).status, 204);
   await until(() => b.frame.state?.cars[0].v > 1);
+  assert.deepEqual(accepted, input);
+  assert.equal(b.frame.state.impactSeq, 0);
+  assert.ok(b.frame.state.cars.every(car => car.impact === null && car.finish === null));
   await until(() => b.frame.state.cars[0].v === 0);
   assert.equal(b.frame.state.cars[0].id, id);
   assert.ok(b.frame.state.cars[0].s < 10);
   await reader.cancel();
   await until(() => b.frame.state.cars.length === 1 && b.frame.host === b.frame.id);
   assert.equal((await post('input', { token, input })).status, 401);
+});
+
+test('Four HTTP drivers see the same rear hit and wall strike, then a clean rematch', async t => {
+  let firstRace;
+  const { client } = await serve(t, {
+    ...Sim, create(players) {
+      const race = Sim.create(players);
+      if (firstRace) return race;
+      firstRace = race;
+      race.time = 0;
+      const finish = Sim.length * Sim.laps;
+      Object.assign(race.cars[0], { s: finish - 18.2, x: -2, v: 50 });
+      Object.assign(race.cars[1], { s: finish - 14, x: -2, v: 6 });
+      Object.assign(race.cars[2], { s: finish - 14, x: Sim.half - 1.07, v: 47, vx: 14 });
+      race.cars[3].s = finish - 3; // A parked spectator stays clear of the collisions.
+      return race;
+    }
+  }, .35);
+  const drivers = Array.from({ length: 4 }, client);
+  const host = drivers[0].lan;
+  await host.create('Lina');
+  for (const [i, c] of drivers.slice(1).entries()) await c.lan.join(drivers[0].frame.code, 'Pilote ' + i);
+  await host.start();
+  await until(() => drivers.every(c => c.frame.state?.phase === 'race' && c.frame.state.time >= .2));
+  const [rear, front, wall, parked] = firstRace.cars;
+  assert.equal(firstRace.impactSeq, 2);
+  assert.equal(rear.impact.kind, 'car');
+  assert.equal(rear.impact.id, front.impact.id);
+  assert.ok(rear.impact.power >= .7 && rear.impact.end === 1 && front.impact.end === -1);
+  assert.equal(wall.impact.kind, 'wall');
+  assert.notEqual(wall.impact.id, rear.impact.id);
+  assert.equal(parked.impact, null);
+  const impacts = state => JSON.stringify(state.cars.map(car => car.impact));
+  for (const c of drivers) assert.equal(impacts(c.frame.state), impacts(firstRace));
+  await until(() => drivers.every(c => c.frame.state.phase === 'finished'));
+  assert.equal(parked.finish, null);
+  for (const c of drivers) assert.equal(JSON.stringify(c.frame.state), JSON.stringify(firstRace));
+  await host.start();
+  await until(() => drivers.every(c => c.frame.state.phase === 'countdown'));
+  for (const c of drivers) {
+    assert.equal(c.frame.state.impactSeq, 0);
+    assert.ok(c.frame.state.cars.every(car => car.impact === null && !car.grind && !car.yawKick && !car.stun));
+    assert.deepEqual(c.errors, []);
+  }
 });
 
 test('A parked player gets no invented time and cannot lock the rematch', async t => {

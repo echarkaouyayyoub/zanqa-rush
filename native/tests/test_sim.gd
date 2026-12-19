@@ -38,6 +38,7 @@ func _initialize() -> void:
 		previous = yaw
 	_test_controls()
 	_test_tiles_and_contact()
+	_test_impacts()
 	_test_bots()
 	print("RaceSim: %d failures" % failures)
 	quit(1 if failures else 0)
@@ -53,11 +54,11 @@ func _test_controls() -> void:
 		}}, DT)
 		if i == 170:
 			_check(race.phase == "countdown" and car.v == 0.0, "no early start")
-	_near(car.s, 267.69599565064806, "human distance")
-	_near(car.x, 1.1938401711598248, "human steering")
-	_near(car.v, 23.802578903460386, "human speed")
-	_near(car.charge, 90.1866666666667, "nitro and drift")
-	_check(car.hit == 15 and car.finish == null, "wall cooldown")
+	_near(car.s, 291.81853513590534, "human distance")
+	_near(car.x, 1.4168290068125882, "human steering")
+	_near(car.v, 24.1991004209801, "human speed")
+	_near(car.charge, 77.17333333333318, "nitro and drift")
+	_check(car.hit == 4 and car.finish == null, "wall cooldown")
 
 
 func _test_tiles_and_contact() -> void:
@@ -85,6 +86,39 @@ func _test_tiles_and_contact() -> void:
 	_check(race.phase == "race" and sim.order([b, a])[0].id == "a", "mixed finish order")
 
 
+func _test_impacts() -> void:
+	var race := sim.create([
+		{"id": "a", "name": "A", "color": sim.colors[0]},
+		{"id": "b", "name": "B", "color": sim.colors[1]}
+	])
+	race.time = 0.0
+	var a: Dictionary = race.cars[0]
+	var b: Dictionary = race.cars[1]
+	a.s = sim.length - 2.2
+	b.s = 2.0
+	a.x = 0.0
+	b.x = 0.0
+	a.v = 47.0
+	b.v = 14.0
+	var controls := {"a":{"gas":true,"nitro":true}, "b":{"gas":true}}
+	sim.step(race, controls, DT)
+	_check(race.impactSeq == 1 and a.impact.id == b.impact.id, "shared contact at lap seam")
+	_check(a.impact.end == 1 and b.impact.end == -1 and a.impact.power == 1.0, "front and rear damage")
+	_check(a.stun > 0.0 and a.stun <= 0.5 and not a.boost and b.v > 14.0, "temporary loss of power")
+	for i in 36:
+		sim.step(race, controls, DT)
+	_check(a.stun == 0.0 and a.boost and race.impactSeq == 1, "grip recovered")
+	a.s = 5.0
+	b.s = 205.0
+	a.x = 7.5
+	a.v = 34.0
+	a.vx = 8.0
+	a.turn = 1.0
+	for i in 100:
+		sim.step(race, {"a":{"gas":true,"steer":1}}, DT)
+	_check(a.impact.kind == "wall" and a.hit == 2 and a.grind > 0.1, "persistent scrape, single impact")
+
+
 func _test_bots() -> void:
 	var players: Array = []
 	for i in range(4):
@@ -95,15 +129,15 @@ func _test_bots() -> void:
 		sim.step(race, {}, DT)
 		ticks += 1
 		if ticks == 900:
-			_near(race.cars[0].s, 424.3397843152065, "AI distance at 15 seconds")
-	_check(ticks == 5972 and race.phase == "finished", "race duration")
+			_near(race.cars[0].s, 421.96559069668467, "AI distance at 15 seconds")
+	_check(ticks == 5976 and race.impactSeq == 4 and race.phase == "finished", "race duration")
 	var results := sim.order(race.cars)
-	var expected := [89.37655995734589, 91.6201014833766, 94.04696116269402, 96.51938589580745]
+	var expected := [89.427903287197, 91.6860458809213, 94.0887009527145, 96.59120638370028]
 	for i in range(4):
 		_check(results[i].finish != null, "AI %d finished" % i)
 		if results[i].finish != null:
 			_near(results[i].finish, expected[i], "AI %d time" % i)
-	_near(results[0].lapTime, 43.397256333369235, "last lap")
+	_near(results[0].lapTime, 43.39355207589468, "last lap")
 	var time: float = race.time
 	sim.step(race, {}, DT)
 	_near(race.time, time, "final state must not advance")
