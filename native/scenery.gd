@@ -6,6 +6,7 @@ const COAST := preload("res://coast.gdshader")
 const SHADOW := preload("res://coast_shadow.gdshader")
 const SKY := preload("res://coast_sky.gdshader")
 const ART := "res://generated/coast.zrb"
+const CITY_ART := "res://generated/city.zrb"
 
 var _sim: RefCounted
 var _effects := preload("res://effects.gd").new()
@@ -13,6 +14,9 @@ var _damage := preload("res://damage.gd").new()
 var _mounts := PackedVector3Array()
 var _camera := Camera3D.new()
 var _groups: Array[Node3D] = []
+var _coast := Node3D.new()
+var _city: Node3D
+var _city_markers: Array[MeshInstance3D] = []
 var _locations := PackedFloat32Array()
 var _models: Array[ArrayMesh] = []
 var _paints: Dictionary
@@ -47,16 +51,21 @@ func _read_model(data: PackedFloat32Array, n: int) -> ArrayMesh:
 	return result
 
 
-func _load_assets() -> Dictionary:
-	var zipped := FileAccess.get_file_as_bytes(ART)
+func _load_assets(path := ART) -> Dictionary:
+	var zipped := FileAccess.get_file_as_bytes(path)
 	var bytes := zipped.decompress_dynamic(67108864, FileAccess.COMPRESSION_GZIP)
 	if bytes.size() < 8 or bytes.slice(0, 4).get_string_from_ascii() != "ZR01":
 		return {}
 	var cursor := 8 + bytes.decode_u32(4)
 	var meta: Dictionary = JSON.parse_string(bytes.slice(8, cursor).get_string_from_utf8())
-	if not meta.has("anchors") or not _damage.setup(meta, _read_model):
-		return {}
-	var car_indices := PackedInt32Array(meta.paints.values())
+	var car_indices := PackedInt32Array()
+	var flame_index := -1
+	if path == ART:
+		if not meta.has("anchors") or not _damage.setup(meta, _read_model):
+			return {}
+		car_indices = PackedInt32Array(meta.paints.values())
+		flame_index = int(meta.flame)
+	var loaded: Array[ArrayMesh] = []
 	for i in int(meta.count):
 		if cursor + 4 > bytes.size():
 			return {}
@@ -65,10 +74,11 @@ func _load_assets() -> Dictionary:
 		if n <= 0 or n % 3 or cursor + n * 40 > bytes.size():
 			return {}
 		var data := bytes.slice(cursor, cursor + n * 40).to_float32_array()
-		if i == int(meta.flame) or i in car_indices:
-			_damage.stock(i, data, i == int(meta.flame))
-		_models.append(_read_model(data, n))
+		if i == flame_index or i in car_indices:
+			_damage.stock(i, data, i == flame_index)
+		loaded.append(_read_model(data, n))
 		cursor += n * 40
+	_models.append_array(loaded)
 	return meta
 
 
@@ -92,10 +102,11 @@ func setup(sim: RefCounted) -> void:
 	_default_paint = int(_paints.values()[0])
 	_blob = int(meta.shadow)
 	_flame = int(meta.flame)
-	_instance(self, int(meta.world.terrain))
+	add_child(_coast)
+	_instance(_coast, int(meta.world.terrain))
 	for entry: Dictionary in meta.world.groups:
 		var group := Node3D.new()
-		add_child(group)
+		_coast.add_child(group)
 		_instance(group, int(entry.model))
 		if entry.shade != null:
 			_instance(group, int(entry.shade))
@@ -116,6 +127,24 @@ func setup(sim: RefCounted) -> void:
 	_camera.current = true
 	_effects.setup(self, sim, meta.glassOrigins)
 	update_view([], {}, _sim.colors[0])
+
+
+func load_city() -> bool:
+	if _city != null:
+		return true
+	var start := _models.size()
+	var meta := _load_assets(CITY_ART)
+	if not meta.has("city"):
+		return false
+	_city = Node3D.new()
+	add_child(_city)
+	_instance(_city, start + int(meta.city.terrain))
+	for group: Dictionary in meta.city.models:
+		_instance(_city, start + int(group.model))
+	for index in meta.city.markers:
+		_city_markers.append(_instance(_city, start + int(index)))
+	_city.hide()
+	return true
 
 
 func _draw_car(slot: int, c: Dictionary, race_time := 0.0) -> Transform3D:
@@ -147,8 +176,9 @@ func _draw_car(slot: int, c: Dictionary, race_time := 0.0) -> Transform3D:
 			reach = 1.0 # Off-centre exhausts pivot at different depths.
 		flame.scale.z = reach
 		flame.position.z = 2.29 * (1.0 - reach)
-	var p: Dictionary = _sim.point(c.s, c.x)
-	var yaw: float = p.yaw - c.turn * (0.34 if c.get("drift", false) else 0.09) - c.vx * 0.009
+	var in_city := c.has("cityX")
+	var p: Dictionary = {"x":c.get("cityX"), "y":0.0, "z":c.get("cityZ"), "yaw":c.get("heading"), "slope":0.0} if in_city else _sim.point(c.s, c.x)
+	var yaw: float = p.yaw - (0.0 if in_city else c.turn * (0.34 if c.get("drift", false) else 0.09)) - c.vx * 0.009
 	yaw += c.get("yawKick", 0.0)
 	var rot := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, atan(p.slope))
 	root.transform = Transform3D(rot, Vector3(p.x, p.y + 0.043, p.z))
@@ -172,7 +202,7 @@ func _camera_kick(car: Dictionary, road: Dictionary, now: float, shake: float) -
 	return kick * clampf(shake, 0.0, 1.0)
 
 
-func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.0, shake := 0.7, inspection: Dictionary = {}) -> void:
+func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.0, shake := 0.7, inspection: Dictionary = {}, city := {}) -> void:
 	if _paints.is_empty():
 		return
 	var size := get_viewport().get_visible_rect().size
@@ -183,9 +213,14 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 	var eye: Vector3
 	var target: Vector3
 	var visible_count := 0
+	var in_city := _city != null and not city.is_empty() and inspection.is_empty()
+	_coast.visible = not in_city
+	if _city != null:
+		_city.visible = in_city
 	if not inspection.is_empty():
 		progress = 54.0
 		var car: Dictionary = inspection.car.duplicate()
+		car.erase("cityX")
 		car.merge({"s":progress, "x":-1.1, "turn":0.0, "vx":0.0, "yawKick":0.0, "boost":false, "drift":false}, true)
 		var point: Dictionary = _sim.point(progress, car.x)
 		var angle: float = inspection.angle
@@ -210,6 +245,18 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 		_camera.look_at_from_position(eye, target, Vector3.UP)
 		_draw_car(0, {"s": progress, "x": -1.1, "turn": 0.0, "vx": 0.0, "color": paint})
 		visible_count = 1
+	elif in_city:
+		progress = 0.0
+		var center := Vector3(player.cityX, 0.0, player.cityZ)
+		var forward := Vector3(-sin(player.heading), 0.0, -cos(player.heading))
+		_camera.set_perspective(61.0 * (1.2 if aspect < 1.0 else 1.0), 0.1, 950.0)
+		_camera.look_at_from_position(center - forward * (7.65 + player.v * 0.012) + Vector3.UP * 3.31,
+			center + forward * 9.0 + Vector3.UP * 0.94, Vector3.UP)
+		_draw_car(0, player, race_time)
+		visible_count = 1
+		for i in _city_markers.size():
+			_city_markers[i].visible = i == (0 if city.passed else 1)
+			_city_markers[i].position = Vector3(city.target.x, 0.0, city.target.y)
 	else:
 		progress = player.s
 		var p: Dictionary = _sim.point(progress, player.x)
@@ -233,10 +280,11 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 			visible_count += 1
 		_effects.submit()
 	# Suspend the transient road effects while looking at the parked copy.
-	_effects._light.visible = inspection.is_empty()
-	_effects._surface.visible = inspection.is_empty()
+	_effects._light.visible = inspection.is_empty() and not in_city
+	_effects._surface.visible = inspection.is_empty() and not in_city
 	for i in range(visible_count, _cars.size()):
 		_cars[i].visible = false
-	for i in _groups.size():
-		var delta := wrapf(_locations[i] - progress, -length * 0.5, length * 0.5)
-		_groups[i].visible = delta > -290.0 and delta < 350.0
+	if not in_city:
+		for i in _groups.size():
+			var delta := wrapf(_locations[i] - progress, -length * 0.5, length * 0.5)
+			_groups[i].visible = delta > -290.0 and delta < 350.0

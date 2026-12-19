@@ -2,6 +2,12 @@
 
 Jeu de course arcade 3D multijoueur en réseau local. **La Corniche** est un tracé original de 1,91 km inspiré d’El Jadida. On longe l’Atlantique avant de franchir les remparts et une galerie imaginaire. Le dessin des rues est fictif.
 
+## El Jadida · Ville
+
+Une fois l’extrait OpenStreetMap importé, choisir **El Jadida · Ville** dans Godot ou dans le navigateur. Chaque course solo tire deux points distincts sur le réseau relié. Depuis **A**, rejoins **B** par les rues de ton choix, puis reviens à **A**. Utilise **M** ou le bouton carte pour afficher le réseau entier. Garde le frein enfoncé à l’arrêt pour reculer. **Nouveaux points** relance un tirage.
+
+Le mode utilise un extrait OpenStreetMap intégré au projet. La [source et les transformations](docs/recherche.md#réseau-routier-del-jadida) sont documentées pour pouvoir actualiser la carte.
+
 ## Carrosserie et vitres · 0.3
 
 Choisir **Voir les dégâts** dans la pause ou au classement. Les boutons autour du nom changent de pilote. Les flèches à l’écran et le glissement sur la voiture permettent de tourner autour du modèle. Au clavier, utiliser gauche et droite pour le faire pivoter, haut et bas pour changer de pilote. En solo, la course reste en pause pendant l’inspection. En réseau, elle continue.

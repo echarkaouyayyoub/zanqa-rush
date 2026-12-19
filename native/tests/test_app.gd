@@ -16,7 +16,7 @@ func _run() -> void:
 	_require(game.screen == "home", "Home scene")
 	_require(game.display_font.has_char(90), "Missing display glyph")
 	_require(game.text_font.has_char(65), "Missing text glyph")
-	_require(game.scenery._models.size() == 86, "Missing meshes")
+	_require(game.scenery._models.size() == 86, "Missing Corniche meshes")
 	game._settings()
 	_require(game.fields.engine is HSlider and game.fields.effects is HSlider, "Mixer controls")
 	game._close_settings()
@@ -101,8 +101,47 @@ func _run() -> void:
 	_require(game.screen == "finish", "Inspection returns to podium")
 	game._home()
 	_require(game.race.is_empty() and game.pads.is_empty(), "Session cleanup failed")
+	_city_simulation(game.sim)
+	if game.city_sim.points.size() > 1:
+		for button in game.page.get_children():
+			if button is Button and button.text == "EL JADIDA  /  VILLE":
+				button.pressed.emit()
+				break
+		_require(game.screen == "play" and game.race.has("city"), "City mode button")
+		if game.race.has("city"):
+			game._process(0.0)
+			_require(game.scenery._city.visible and not game.scenery._coast.visible, "City scenery")
+			_require(game.fields.rank.text == "B", "Initial checkpoint")
+			game._toggle_city_map()
+			game._process(0.0)
+			_require(game.fields.city_map.overview, "Full city map")
+			game._home()
+			game._process(0.0)
+			_require(game.scenery._coast.visible and not game.scenery._city.visible, "Return from city mode")
 	game.queue_free()
 	await create_timer(0.4).timeout
 	print("Native scene OK: menu, meshes, fonts, touch, first lap, pause, finish and exit.")
 	await process_frame
 	quit(1 if failed else 0)
+
+
+func _city_simulation(sim: RefCounted) -> void:
+	var city := preload("res://city_sim.gd").new()
+	city.setup({"nodes":[[0,0],[0,-430],[120,-430],[500,500],[500,650]],
+		"edges":[[0,1,3.0,1],[1,2,1.9,0],[3,4,5.0,2]]})
+	var race := city.create(sim, sim.colors[0], func() -> float: return 0.0)
+	var car: Dictionary = race.cars[0]
+	_require(race.city.from == 0 and race.city.to == 1, "Connected checkpoints")
+	_require(city.on_road(Vector2(30,-430)) and not city.on_road(Vector2(30,-427)), "Narrow street width")
+	city.step(race, {"gas":true}, 1.0/60.0)
+	_require(car.cityZ == 0.0 and car.finish == null, "City countdown")
+	for i in 2000:
+		if race.city.passed:
+			break
+		city.step(race, {"gas":true}, 1.0/60.0)
+	_require(race.city.passed and car.finish == null, "City pass before finish")
+	for i in 5000:
+		if race.phase == "finished":
+			break
+		city.step(race, {"brake":true}, 1.0/60.0)
+	_require(race.phase == "finished" and absf(car.cityZ) <= 8.0, "City return to start")

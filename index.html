@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="src/game.css">
 </head>
 <body>
-<canvas id="scene" aria-label="Circuit 3D de la corniche"></canvas>
+<canvas id="scene" aria-label="Course 3D à El Jadida"></canvas>
 <div id="shade"></div>
 <svg id="icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
   <symbol id="next" viewBox="0 0 24 24"><path d="M3 12h17m-7-7 7 7-7 7"/></symbol>
@@ -34,6 +34,7 @@
     <h1 aria-label="ZANQA RUSH">ZANQA<br><b>RUSH</b><i></i><i></i><i></i></h1>
     <div class="trackInfo">La Corniche <em></em> 1,91 km <em></em> 2 tours</div>
     <div class="actions">
+      <button id="city" class="btn primary" hidden><svg><use href="#flag"/></svg>El Jadida · Ville<svg><use href="#next"/></svg></button>
       <button id="solo" class="btn primary"><svg><use href="#flag"/></svg>Course rapide<svg><use href="#next"/></svg></button>
       <button id="multi" class="btn"><svg><use href="#wifi"/></svg>Multijoueur <small>Wi-Fi</small></button>
     </div>
@@ -48,6 +49,8 @@
   <div id="signal"></div>
   <div id="message"></div>
   <canvas id="map" width="400" height="400" aria-label="Position des pilotes"></canvas>
+  <button id="mapToggle" class="icon" hidden aria-label="Agrandir la carte" aria-pressed="false" title="Carte (M)">M</button>
+  <a id="osmCredit" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener" hidden>© OpenStreetMap</a>
   <div id="speedo"><div><b id="speed">0</b> km/h</div><div id="gauge"><div id="bar"></div></div><small id="charge">NITRO</small></div>
   <div id="keys">↑ Accélérer　 ↓ Freiner　 ← → Tourner　 Espace Déraper　 Maj Nitro</div>
   <div id="touch">
@@ -134,12 +137,15 @@
 </div>
 <div id="loading">ZANQA <b>RUSH</b></div><div id="alert" role="alert" hidden></div>
 <script src="src/sim.js"></script>
+<script src="src/el-jadida-data.js"></script>
+<script src="src/city.js"></script>
 <script src="src/mesh.js"></script>
 <script src="src/car.js"></script>
 <script src="src/bodywork.js"></script>
 <script src="src/damage.js"></script>
 <script src="src/medina.js"></script>
 <script src="src/world.js"></script>
+<script src="src/city-world.js"></script>
 <script src="src/shaders.js"></script>
 <script src="src/effects.js"></script>
 <script src="src/renderer.js"></script>

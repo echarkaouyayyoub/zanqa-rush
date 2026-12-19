@@ -5,7 +5,8 @@ import vm from 'node:vm';
 import { gzipSync } from 'node:zlib';
 
 const src = name => fs.readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8');
-for (const name of ['sim', 'mesh', 'car', 'bodywork', 'damage', 'medina', 'world', 'effects']) {
+for (const name of ['sim', 'mesh', 'car', 'bodywork', 'damage', 'medina', 'world', 'effects',
+  'el-jadida-data', 'city', 'city-world']) {
   vm.runInThisContext(src(name), { filename: name + '.js' });
 }
 
@@ -14,10 +15,11 @@ for (const name of ['sim', 'mesh', 'car', 'bodywork', 'damage', 'medina', 'world
 const Scene = vm.runInThisContext('(function(makeWorld){\n' + src('renderer') + '\nreturn Renderer;})');
 const meshes = [];
 let world;
-Scene(upload => (world = makeWorld(upload)))({ upload(m) {
+const upload = m => {
   meshes.push(m);
   return meshes.length - 1;
-}});
+};
+Scene(sink => (world = makeWorld(sink)))({ upload });
 const [shadow, flame] = [meshes.length - 2, meshes.length - 1];
 if (meshes[shadow].data[9] !== 7 || meshes[flame].data[9] !== 5)
   throw new Error('Unexpected renderer effects. Check the mesh upload order.');
@@ -38,9 +40,6 @@ for (const indices of panes) {
     throw Error('Glass must be contiguous and ordered.');
   last = indices.at(-1);
 }
-const meta = Buffer.from(JSON.stringify({
-  world, shadow, flame, paints, glassOrigins, anchors, panes, count: meshes.length
-}));
 const u32 = value => {
   const bytes = Buffer.alloc(4);
   bytes.writeUInt32LE(value);
@@ -48,17 +47,34 @@ const u32 = value => {
 };
 // ZR01, byte length of UTF-8 manifest, manifest, then mesh records. Each
 // record begins with a vertex count followed by ten float32 values per vertex.
-const blocks = [Buffer.from('ZR01'), u32(meta.length), meta];
-let count = 0;
-for (const { data } of meshes) {
-  if (data.length % 30 || !data.every(Number.isFinite)) throw new Error('Invalid triangle stream');
-  count += data.length / 10;
-  const raw = Buffer.allocUnsafe(4 * data.length);
-  for (let i = 0; i < data.length; i++) raw.writeFloatLE(data[i], i * 4);
-  blocks.push(u32(data.length / 10), raw);
-}
 const dir = new URL('../native/generated/', import.meta.url);
 fs.mkdirSync(dir, {recursive:true});
+function archive(file, models, manifest) {
+  const meta = Buffer.from(JSON.stringify({ ...manifest, count:models.length }));
+  const blocks = [Buffer.from('ZR01'), u32(meta.length), meta];
+  let count = 0;
+  for (const { data } of models) {
+    if (data.length % 30 || !data.every(Number.isFinite)) throw new Error('Invalid triangle stream');
+    count += data.length / 10;
+    const raw = Buffer.allocUnsafe(4 * data.length);
+    for (let i = 0; i < data.length; i++) raw.writeFloatLE(data[i], i * 4);
+    blocks.push(u32(data.length / 10), raw);
+  }
+  const raw = Buffer.concat(blocks);
+  if (raw.length > 67108864) throw new Error(`${file} dépasse la limite de décompression Godot`);
+  const bytes = gzipSync(raw, {level:9});
+  fs.writeFileSync(new URL(file, dir), bytes);
+  console.log(`${file} • ${models.length} meshes • ${count / 3} triangles • ${bytes.length} bytes`);
+}
+archive('coast.zrb', meshes, { world, shadow, flame, paints, glassOrigins, anchors, panes });
+if (City.network) {
+  const cityMeshes = [];
+  const city = makeCityWorld(City.network, mesh => cityMeshes.push(mesh)-1);
+  archive('city.zrb', cityMeshes, { city });
+} else {
+  fs.rmSync(new URL('city.zrb', dir), {force:true});
+}
+fs.writeFileSync(new URL('city.json',dir),JSON.stringify(City.network?.data ?? null));
 // ZRD1 contains 12 sparse float fields (vertex index, dx, dy, dz, wear)
 // and 4 panes × 3 damage stages × 3 strike positions in standard mesh format.
 const deformation = [Buffer.from('ZRD1')];
@@ -82,9 +98,6 @@ for (let pane = 0; pane < 4; pane++) {
 const damage = gzipSync(Buffer.concat(deformation), {level:9});
 fs.writeFileSync(new URL('damage.zrb', dir), damage);
 console.log('damage.zrb • 12 zones • 36 glass meshes • ' + damage.length + ' bytes');
-const bytes = gzipSync(Buffer.concat(blocks), {level:9});
-fs.writeFileSync(new URL('coast.zrb', dir), bytes);
-console.log('coast.zrb • ' + meshes.length + ' meshes • ' + count / 3 + ' triangles • ' + bytes.length + ' bytes');
 for(const [from,to] of [
   ['BarlowCondensed_700Bold_Italic.woff','display.bin'],
   ['SpaceGrotesk_700Bold.woff','text.bin'],
