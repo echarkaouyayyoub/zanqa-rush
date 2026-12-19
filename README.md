@@ -2,6 +2,16 @@
 
 Jeu de course arcade 3D multijoueur en réseau local. **La Corniche** est un tracé original de 1,91 km inspiré d’El Jadida. On longe l’Atlantique avant de franchir les remparts et une galerie imaginaire. Le dessin des rues est fictif.
 
+## Son et effets · 0.2
+
+Ouvrir **Réglages** sur l’accueil Godot ou l’icône des curseurs dans le navigateur. Pendant une course, ouvrir **Pause → Son et effets**. Trois curseurs règlent le volume des moteurs, celui de la route et des effets, et les secousses de caméra. Mettre le troisième à zéro supprime les secousses. Les préférences sont enregistrées sur chaque appareil.
+
+- **Moteurs.** Les rapports changent avec la vitesse. Les moteurs des concurrents se déplacent de gauche à droite et s’atténuent avec la distance. Dans la galerie, on entend des réflexions supplémentaires.
+- **Chaussée.** Les pneus crissent au freinage ou en dérapage. Longer le bord rouge et blanc fait vibrer les roues. Un frottement prolongé produit un raclement et des étincelles.
+- **Accidents.** Un accrochage latéral repousse les voitures. Une percussion arrière transmet une partie de la vitesse. Un choc violent coupe la nitro et réduit la direction pendant une demi-seconde au maximum. La fumée, les éclats et les traces de pneus disparaissent ensuite. Les dégâts sont temporaires.
+
+En réseau, l’hôte calcule les chocs. Les deux voitures impliquées reçoivent le même identifiant pour éviter de jouer deux fois le son. Tous les pilotes doivent utiliser la version 0.2 du même client. Après une mise à jour du serveur web, le redémarrer et recharger les pages ouvertes.
+
 ## Version native Godot
 
 Le projet cible Windows x86-64, Linux x86-64 et Android ARM64 ou x86-64. Il s’agit d’une préversion de développement. La commande de génération utilise Node.js sur la machine de développement. Le jeu natif lancé ensuite fonctionne sans serveur Node.
@@ -48,22 +58,26 @@ Viser les losanges turquoise sur la chaussée pour gagner six points de nitro pa
 
 ## Vérifier la version native
 
-Après la génération des ressources, les trois tests suivants vérifient la simulation, le réseau ENet sur la boucle locale et le parcours du menu jusqu’au classement avec des entrées tactiles simulées.
+Après la génération des ressources, ces tests vérifient la simulation, quatre pilotes ENet sur la boucle locale, le parcours du menu au classement avec des entrées tactiles simulées, le mixage et les effets visuels.
 
 ```sh
 godot --headless --path native --script res://tests/test_sim.gd
 godot --headless --path native --script res://tests/test_lan.gd
 godot --headless --path native --script res://tests/test_app.gd
+godot --headless --path native --script res://tests/test_sound.gd
+godot --headless --path native --script res://tests/test_effects.gd
 ```
+
+Pour un essai manuel, dépasser un concurrent sur chaque côté, frôler une bordure puis déraper contre elle. Vérifier que le son suit le côté du contact et que la revanche commence sans débris ni ancien choc. Comparer la galerie et la corniche au casque, puis sur les haut-parleurs du téléphone.
 
 Les [profils d’export](native/export_presets.cfg) ciblent les trois plateformes. Utiliser les modèles officiels de la même version du moteur et préparer le SDK Android pour l’APK. Le [workflow de compilation](.github/workflows/build.yml) décrit les étapes. Les versions de test sont prévues pour des essais privés. Aucun déploiement sur une boutique n’est automatisé.
 
 ## Développement
 
-- `node --test tests/*.test.mjs` vérifie la simulation, les géométries, le parcours d’interface simulé et les échanges réseau sur la boucle locale.
+- `node --test tests/*.test.mjs` vérifie la simulation, les géométries, la programmation Web Audio simulée, le parcours d’interface simulé et les échanges réseau sur la boucle locale.
 - `src/sim.js` contient la conduite à pas fixe de 60 Hz, la piste et les adversaires.
 - `src/renderer.js`, `src/shaders.js`, `src/world.js`, `src/medina.js` et `src/car.js` produisent la scène 3D et le coupé original ZR-27.
-- `src/audio.js` synthétise les sons. Les polices Barlow Condensed et Space Grotesk sont accompagnées de leurs licences dans `fonts/`.
+- `src/audio.js` et `native/sound.gd` synthétisent les sons sans échantillons externes. Les particules sont générées par `src/effects.js` et `native/effects.gd`. Les polices Barlow Condensed et Space Grotesk sont accompagnées de leurs licences dans `fonts/`.
 - [Choix du moteur et des langages](docs/choix-techniques.md) · [Conception et tests de jeu](docs/game-design.md) · [Réseau, Bluetooth et cartographie](docs/recherche.md).
 
 Les [consignes des agents](AGENTS.md) associent les six spécialités du projet aux [guides techniques retenus](docs/skills.md).
