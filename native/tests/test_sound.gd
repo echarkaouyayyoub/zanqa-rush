@@ -46,14 +46,24 @@ func _run() -> void:
 	_check(voices.kerb.playing and voices.scrape.playing and voices.tyre.playing, "Kerb and braking")
 	_check(sound._tunnel.wet > 0.0 and sound._pan.edge.pan < 0.0, "Gallery and left barrier")
 	other.s = me.s + 4.0
-	me.impact = {"id":1, "at":0.2, "s":802.0, "x":-6.5, "kind":"car", "side":1, "end":1, "power":0.88}
-	other.impact = me.impact
+	me.impact = {"id":1, "at":0.2, "s":802.0, "x":-6.5, "kind":"car", "side":-1, "end":1,
+		"power":0.88, "pane":0, "zone":0, "fracture":3}
+	other.impact = me.impact.merged({"side":1, "end":-1, "pane":1, "zone":5}, true)
 	sound.drive([other,me], me, 0.2, sim.length)
-	_check(voices.hit.playing and voices.hit.stream == sound._bank.car_glass, "Crash timbre")
-	_check(not voices.near_hit.playing and sound._seen.size() == 1, "One shared event")
+	_check(voices.hit.playing and voices.hit.stream == sound._bank.car_heavy, "Heavy metal")
+	_check(not voices.near_hit.playing and sound._seen.size() == 1, "One shared body impact")
+	_check(voices.glass0.playing and voices.glass0.stream == sound._bank.laminate, "Retained windshield")
+	_check(voices.glass1.playing and voices.glass1.stream == sound._bank.shower, "Loose rear glass")
+	_check(sound._pan.glass0.pan < 0.0 and sound._pan.glass1.pan > 0.0, "Independent pane positioning")
+	_check(voices.glass0.volume_linear > voices.glass1.volume_linear, "Rival attenuation")
+	_check(sound._bank.laminate.get_length() < 0.4 and sound._bank.shower.get_length() > 0.6,
+		"Only the shower has a long tail")
 	voices.hit.stop()
+	voices.glass0.stop()
+	voices.glass1.stop()
 	sound.drive(cars, me, 0.4, sim.length)
-	_check(not voices.hit.playing, "Repeated snapshot did not retrigger")
+	_check(not voices.hit.playing and not voices.glass0.playing and not voices.glass1.playing,
+		"Repeated snapshot did not retrigger metal or glass")
 	other.impact = {"id":2, "at":0.5, "s":804.0, "x":7.5, "kind":"wall", "side":1, "end":0, "power":0.47}
 	sound.drive(cars, me, 0.5, sim.length)
 	_check(voices.near_hit.stream == sound._bank.wall and voices.near_hit.playing, "Nearby rival wall tap")
@@ -61,18 +71,51 @@ func _run() -> void:
 	_check(voices.values().all(func(v: AudioStreamPlayer) -> bool: return not v.playing), "Mute")
 	other.impact.id = 3
 	other.impact.at = 0.7
+	other.impact.pane = 3
+	other.impact.fracture = 3
 	sound.drive(cars, me, 0.7, sim.length)
 	sound.mute(false)
 	sound.drive(cars, me, 0.8, sim.length)
-	_check(not voices.near_hit.playing, "Unmute skips silent events")
+	_check(not voices.near_hit.playing and not voices.glass1.playing, "Unmute skips silent events")
+	me.impact = me.impact.merged({"id":4, "at":0.9, "pane":-1, "fracture":0}, true)
+	sound.drive(cars, me, 0.9, sim.length)
+	_check(voices.hit.playing and voices.hit.stream == sound._bank.car_heavy and not voices.glass0.playing,
+		"Hard hit on already broken pane still plays metal")
+	other.impact = me.impact.merged({"end":-1, "zone":5, "pane":1, "fracture":3}, true)
+	sound.drive(cars, me, 0.95, sim.length)
+	_check(not voices.near_hit.playing and voices.glass1.playing, "Rival-only fracture in a later packet")
+	me.impact = {"id":5, "at":1.1, "s":800.0, "x":-8.6, "kind":"wall", "side":-1, "end":0,
+		"power":0.6, "pane":2, "zone":7, "fracture":1}
+	sound.drive(cars, me, 1.1, sim.length)
+	_check(voices.glass0.stream == sound._bank.crack and sound._pan.glass0.pan < -0.6, "Left window snap")
+	me.impact = me.impact.merged({"id":6, "at":1.2, "power":0.7, "fracture":2}, true)
+	sound.drive(cars, me, 1.2, sim.length)
+	_check(voices.glass0.stream == sound._bank.web, "Spreading crack during metal cooldown")
+	me.impact = me.impact.merged({"id":7, "at":1.4, "side":1, "zone":10, "pane":3, "fracture":3}, true)
+	sound.drive(cars, me, 1.4, sim.length)
+	_check(voices.glass0.stream == sound._bank.shower and sound._pan.glass0.pan > 0.6, "Right window shower")
+	sound._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	me.impact = me.impact.merged({"id":8, "at":1.5}, true)
+	sound.drive(cars, me, 1.5, sim.length)
+	sound._notification(Node.NOTIFICATION_APPLICATION_FOCUS_IN)
+	sound.drive(cars, me, 1.6, sim.length)
+	_check(not voices.glass0.playing and not voices.glass1.playing, "Focus stops and consumes fractures")
+	sound.set_levels(1.0, 0.0)
+	me.impact = me.impact.merged({"id":9, "at":1.7}, true)
+	sound.drive(cars, me, 1.7, sim.length)
 	sound.set_levels(0.0, 0.4)
+	sound.drive(cars, me, 1.8, sim.length)
+	_check(not voices.glass0.playing and not voices.hit.playing, "Disabled effects skip impacts")
 	_check(is_zero_approx(AudioServer.get_bus_volume_linear(AudioServer.get_bus_index(sound._engine_bus))), "Motor level")
 	_check(is_equal_approx(AudioServer.get_bus_volume_linear(AudioServer.get_bus_index(sound._effects_bus)), 0.4), "Effect level")
 	for i in 5:
 		sound.reset_race()
 		_check(sound._seen.is_empty() and sound._voices.size() == count, "Rematch cleanup")
 		sound.drive(cars, me, -2.0, sim.length)
+		sound.drive(cars, me, 1.7, sim.length)
+		_check(voices.glass0.playing, "Rematch reuses impact ids")
 		sound.stop_engine()
+		_check(not voices.glass0.playing, "Glass stops with the race")
 	sound.queue_free()
 	await create_timer(0.4).timeout
 	_check(AudioServer.bus_count == initial, "Cleanup of private mixer buses")

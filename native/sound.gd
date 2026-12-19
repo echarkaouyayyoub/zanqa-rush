@@ -6,6 +6,7 @@ const RATE := 22050
 const GEARS := [52.0, 88.0, 126.0, 168.0, 210.0, 260.0] # km/h
 const SHIFT_TIME := 0.115
 const RIVALS := 3
+const GLASS := ["", "crack", "web", "laminate", "shower"]
 const NOTES := [329.63, 493.88, 523.25, 659.26, 830.61, 987.77, 1318.51]
 const CUES := {"click": 0.14, "count": 0.27, "go": 0.29, "boost": 0.36, "finish": 0.31}
 const LOOP_FADE := 192 # overlap in samples, not a fade to silence
@@ -31,7 +32,7 @@ var _blip := 0.0
 var _duck := 0.0
 var _blend := 0.0
 var _last_time := -INF
-var _seen: Array[int] = []
+var _seen := {}
 var _next_hit := [-INF, -INF]
 
 
@@ -84,6 +85,10 @@ func _ready() -> void:
 	for wall in [false, true]:
 		for severe in [false, true]:
 			_bank[_crash_key(wall, severe)] = _crash(wall, severe)
+	_bank.crack = _glass(1, 0.12)
+	_bank.web = _glass(5, 0.21)
+	_bank.laminate = _glass(13, 0.35)
+	_bank.shower = _glass(42, 0.79, true)
 
 	for key: String in ["engine", "intake", "shift"]:
 		_player(key, _engine_bus)
@@ -94,6 +99,9 @@ func _ready() -> void:
 	_player("scrape", side)
 	for key: String in ["hit", "near_hit"]:
 		_player(key, _bus(key, _effects_bus, true), "car")
+	for slot in RIVALS + 1:
+		var key := "glass%d" % slot
+		_player(key, _bus(key, _effects_bus, true), "crack")
 	for i in RIVALS:
 		var key := "rival%d" % i
 		_player(key, _bus(key, _engine_bus, true), "engine")
@@ -208,7 +216,7 @@ func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 
 
 func _crash_key(wall: bool, severe: bool) -> String:
-	return ("wall" if wall else "car") + ("_glass" if severe else "")
+	return ("wall" if wall else "car") + ("_heavy" if severe else "")
 
 
 func _crash(wall: bool, severe: bool) -> AudioStreamWAV:
@@ -223,23 +231,50 @@ func _crash(wall: bool, severe: bool) -> AudioStreamWAV:
 		low = lerpf(low, random.randf_range(-1.0, 1.0), 0.075)
 		var phase := TAU * ((52.0 if wall else 65.0) * t + 3.7 * (1.0 - exp(-32.0 * t)))
 		samples[i] = (sin(phase) + 0.35 * sin(2.0 * phase) + 1.2 * low) * exp(-13.0 * t)
+		if severe and t > 0.095:
+			var elapsed := t - 0.095
+			var thud := TAU * (41.0 * elapsed + 2.6 * (1.0 - exp(-27.0 * elapsed)))
+			samples[i] += 0.74 * sin(thud) * exp(-9.5 * elapsed)
 	# Short, dense stone chatter vs. successive buckles and ringing sheet metal.
-	# Severe hits add a delayed, spreading shower of much smaller glass transients.
-	for n in (54 if severe else 14):
-		var glass := n >= 14
-		var delay := random.randf_range(0.065, 0.60) if glass else n * (0.011 if wall else 0.016)
-		var freq := random.randf_range(2840.0, 7140.0) if glass else random.randf_range(285.0, 1120.0)
-		var level := 0.48 * exp(-3.2 * delay) if glass else 1.35 * exp(-10.0 * delay)
-		var decay := 54.0 if glass else (90.0 if wall else 41.0)
+	for n in (26 if severe else 14):
+		var buckle := n >= 14
+		var delay := random.randf_range(0.11, 0.40) if buckle else n * (0.011 if wall else 0.016)
+		var freq := random.randf_range(285.0, 1120.0)
+		var level := 0.72 * exp(-4.5 * delay) if buckle else 1.35 * exp(-10.0 * delay)
+		var decay := 25.0 if buckle else (90.0 if wall else 41.0)
 		var start := int(delay * RATE)
 		for i in mini(samples.size() - start, int(6.0 * RATE / decay)):
 			var t := float(i) / RATE
 			var noise := random.randf_range(-1.0, 1.0)
-			var ring := sin(TAU * freq * t) * (0.88 if glass else 0.15 if wall else 0.46)
-			var crack := noise * (0.38 if glass else 1.0) * exp(-65.0 * t)
-			samples[start + i] += (ring + crack) * level * exp(-decay * t)
+			var ring := sin(TAU * freq * t) * (0.15 if wall and not buckle else 0.46)
+			samples[start + i] += (ring + noise * exp(-65.0 * t)) * level * exp(-decay * t)
 	for i in samples.size():
 		samples[i] = tanh(samples[i]) * minf(1.0, i / 14.0)
+	return _wav(samples)
+
+
+func _glass(count: int, duration: float, shower := false) -> AudioStreamWAV:
+	# One sharp snap, a spreading web, or a longer cascade of loose fragments.
+	var samples := PackedFloat32Array()
+	samples.resize(int(RATE * duration))
+	var random := RandomNumberGenerator.new()
+	random.seed = 883 + count
+	for n in count:
+		var loose := shower and n >= 5
+		var delay := 0.03 + n * (0.012 if shower else 0.021) * random.randf_range(0.78, 1.0)
+		if loose:
+			delay = 0.075 + (n - 5 + random.randf()) * 0.014
+		var start := int(RATE * delay)
+		var hz := random.randf_range(2900.0, 6700.0) if loose else random.randf_range(1600.0, 3800.0)
+		var decay := 40.0 if loose else 105.0
+		var level := 0.72 * exp(-2.6 * delay) if n else 1.0
+		for i in mini(samples.size() - start, int(6.0 * RATE / decay)):
+			var t := float(i) / RATE
+			var snap := random.randf_range(-1.0, 1.0) * exp(-240.0 * t)
+			var ring := sin(TAU * hz * t) * (0.88 if loose else 0.42)
+			samples[start + i] += (snap + ring) * level * exp(-decay * t) * minf(1.0, t * 4000.0)
+	for i in samples.size():
+		samples[i] = tanh(samples[i])
 	return _wav(samples)
 
 
@@ -304,18 +339,53 @@ func _falloff(distance: float) -> float:
 	return (1.0 - smoothstep(38.0, 74.0, distance)) / (1.0 + distance * 0.08)
 
 
+func _glass_sound(car: Dictionary, me: Dictionary, length: float) -> void:
+	var hit: Dictionary = car.impact
+	var pane: int = hit.get("pane", -1)
+	var fracture: int = hit.get("fracture", 0)
+	if fracture < 1 or fracture > 3 or pane < 0 or pane > 3:
+		return
+	# Laminated windshields retain the fragments, even at maximum damage.
+	var cue := 4 if fracture == 3 and pane != 0 else fracture
+	var origin := int(hit.get("zone", 1)) % 3 - 1
+	var pan := -0.78 if pane == 2 else (0.78 if pane == 3 else origin * 0.4)
+	var level := 0.14 + 0.065 * cue
+	var pitch := (0.84 if pane == 0 else (0.94 if pane == 1 else 1.0)) + (int(hit.id) % 5) * 0.015
+	if car.id != me.id:
+		var offset := _offset(car, me, length)
+		offset.x += pan
+		offset.y += 1 if pane == 0 else (-1 if pane == 1 else -origin)
+		var gain := 0.72 * _falloff(offset.length())
+		if gain < 0.015:
+			return
+		level *= gain
+		pan = _pan_for(offset)
+		pitch *= _doppler(offset, car, me)
+	var key := "glass%d" % car.slot
+	_pan[key].pan = pan
+	_voices[key].stream = _bank[GLASS[cue]]
+	_play(key, level, pitch)
+
+
 func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> void:
 	if car.get("impact") == null:
 		return
 	var hit: Dictionary = car.impact
-	if hit.id in _seen or hit.at > time or time - hit.at > 0.25:
+	if hit.at > time or time - hit.at > 0.25:
 		return
-	# Consume even out-of-range and muted contacts. A snapshot may repeat for
-	# seconds, and both drivers in a collision carry the same incident id.
-	_seen.append(hit.id)
+	# One body impact per incident and one fracture per participant. Consume
+	# muted and distant contacts too, so repeated snapshots can't replay them.
+	var seen: int = _seen.get(hit.id, 0)
+	var bit := 1 << int(car.slot)
+	if seen & bit:
+		return
+	_seen[hit.id] = seen | bit
 	if _seen.size() > 32:
-		_seen.pop_front()
-	if _muted or _paused or _unfocused:
+		_seen.erase(_seen.keys().front())
+	if _muted or _paused or _unfocused or _effects_level == 0.0:
+		return
+	_glass_sound(car, me, length)
+	if seen:
 		return
 	var local: bool = car.id == me.id
 	var lane := 0 if local else 1

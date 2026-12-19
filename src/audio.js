@@ -2,8 +2,8 @@
 (() => {
   'use strict';
   const limits = [52, 88, 126, 168, 210, 260]; // km/h
-  const voices = new Map(), heard = new Set(), shots = new Set();
-  let ctx, master, noise, exhaust, intake, blocks, mix;
+  const voices = new Map(), heard = new Map(), shots = new Set(), glassVoices = new Map();
+  let ctx, master, noise, exhaust, intake, blocks, glass, mix;
   let muted = false, blurred = false, unavailable = false;
   let engineLevel = 1, effectsLevel = 1, lastLocal = -Infinity, lastRemote = -Infinity;
   const unit = x => Math.max(0, Math.min(1, x));
@@ -43,6 +43,31 @@
     return ctx.createPeriodicWave(new Float32Array(harmonics.length), new Float32Array(harmonics));
   }
 
+  // Bake each cluster once. Even a shower of fragments uses just one buffer source.
+  function glassSample(count, duration, shower = false) {
+    const rate = 22050, buffer = ctx.createBuffer(1, Math.ceil(rate * duration), rate);
+    const samples = buffer.getChannelData(0);
+    for (let n = 0; n < count; n++) {
+      const loose = shower && n >= 5;
+      const delay = loose ? .075 + (n - 5 + Math.random()) * .014 :
+        .03 + n * (shower ? .012 : .021) * (.78 + Math.random() * .22);
+      const start = Math.floor(rate * delay);
+      const hz = loose ? 2900 + Math.random() * 3800 : 1600 + Math.random() * 2200;
+      const decay = loose ? 40 : 105;
+      const level = n ? .72 * Math.exp(-2.6 * delay) : 1;
+      const frames = Math.min(samples.length - start, 6 * rate / decay);
+      for (let i = 0; i < frames; i++) {
+        const t = i / rate;
+        const snap = (Math.random() * 2 - 1) * Math.exp(-240 * t);
+        const ring = Math.sin(2 * Math.PI * hz * t);
+        samples[start + i] += (snap + ring * (loose ? .88 : .42)) * level *
+          Math.exp(-decay * t) * Math.min(1, t * 4000);
+      }
+    }
+    for (let i = 0; i < samples.length; i++) samples[i] = Math.tanh(samples[i]);
+    return buffer;
+  }
+
   function focusChanged() {
     if (!ctx) return;
     smooth(master.gain, active() ? .8 : 0, .01);
@@ -71,6 +96,8 @@
         exhaust = wave([0, 1, .59, .42, .22, .26, .1, .14, .09, .11, .04, .08, .03]);
         intake = wave([0, .16, .6, .1, .25, .09, .18, .04, .1]);
         blocks = wave([0, 0, .06, .1, .2, .37, .46, .52, .45, .36, .24, .15, .08]);
+        glass = [null, glassSample(1, .12), glassSample(5, .21), glassSample(13, .35),
+          glassSample(42, .79, true)];
         globalThis.document?.addEventListener('visibilitychange', focusChanged);
         globalThis.addEventListener?.('blur', () => { blurred = true; focusChanged(); });
         globalThis.addEventListener?.('focus', () => { blurred = false; focusChanged(); });
@@ -169,6 +196,7 @@
     voices.clear();
     for (const shot of shots) shot.stop(ctx.currentTime + .06);
     shots.clear();
+    glassVoices.clear();
     mix = null;
   }
 
@@ -287,22 +315,54 @@
     tone(out, (wall ? 276 : hit.end ? 445 : 596) * pitch, .29, .17, .017, wall ? 87 : 280);
     if (!wall) burst(out, 2710, 840, 2, .21, .58, .094);
     if (p < .7) return;
-    // Secondary low thud followed by loose glass with staggered, inharmonic transients.
+    // Suspension bottoms out and a panel folds again, even with every pane broken.
     tone(out, 107, .49, .37, .095, 33);
-    burst(out, 5850, 1890, .9, .83, .79, .078);
-    for (let i = 0; i < 5; i++) {
-      const hz = 2310 + Math.random() * 3920;
-      tone(out, hz, .19 + .15 * Math.random(), .083 - i * .011, .087 + i * .049, hz * .93);
-    }
+    burst(out, 1510, 330, 1.8, .51, .68, .12);
+    tone(out, 732 * pitch, .39, .12, .156, 184, 'triangle');
   }
 
-  function incident(hit, local, me, time, length, audible) {
-    if (!hit || heard.has(hit.id) || time < hit.at) return;
-    // Snapshots repeat the latest contact, and both participants carry the same incident ID.
-    heard.add(hit.id);
-    if (heard.size > 64) heard.delete(heard.values().next().value);
+  function glassSound(car, me, length) {
+    const { pane, fracture, zone = 1 } = car.impact;
+    if (!(fracture >= 1 && fracture <= 3 && pane >= 0 && pane <= 3)) return;
+    // The laminated windshield holds together, even at maximum damage.
+    const cue = fracture === 3 && pane !== 0 ? 4 : fracture;
+    const origin = zone % 3 - 1;
+    let position = pane === 2 ? -.78 : pane === 3 ? .78 : origin * .4;
+    let level = .14 + .065 * cue;
+    if (car.id !== me.id) {
+      const forward = pane === 0 ? 1 : pane === 1 ? -1 : -origin;
+      const dx = car.x - me.x + position, ds = gap(car.s + forward - me.s, length);
+      const distanceGain = .63 * falloff(Math.hypot(dx, ds));
+      if (distanceGain < .025) return;
+      level *= distanceGain;
+      position = stereo(dx, ds);
+    }
+    const slot = car.slot, source = ctx.createBufferSource();
+    source.buffer = glass[cue];
+    source.playbackRate.value = (pane === 0 ? .84 : pane === 1 ? .94 : 1) + Math.random() * .06;
+    source.connect(gain(pan(mix.effects, position), level));
+    glassVoices.get(slot)?.stop();
+    glassVoices.set(slot, source);
+    shots.add(source);
+    source.onended = () => {
+      if (glassVoices.get(slot) === source) glassVoices.delete(slot);
+      shots.delete(source);
+    };
+    source.start();
+  }
+
+  function incident(car, me, time, length, audible) {
+    const hit = car.impact;
+    if (!hit || time < hit.at) return;
+    // One body impact per incident, one fracture per participant, even across LAN snapshots.
+    const seen = heard.get(hit.id) || 0, bit = 1 << car.slot;
+    if (seen & bit) return;
+    heard.set(hit.id, seen | bit);
+    if (heard.size > 64) heard.delete(heard.keys().next().value);
     if (!audible || !effectsLevel || time - hit.at > .32) return;
-    if (local) {
+    glassSound(car, me, length);
+    if (seen) return;
+    if (car.id === me.id) {
       if (time - lastLocal < (hit.power >= .7 ? .09 : .21)) return;
       lastLocal = time;
       crash(hit, 1, hit.side * (hit.end ? .34 : .7));
@@ -323,10 +383,10 @@
       const s = me.s - Math.floor(me.s / length) * length;
       smooth(mix.wet.gain, s >= 765 && s < 940 ? 1 : 0, .078);
     }
-    incident(me.impact, true, me, time, length, audible);
+    incident(me, me, time, length, audible);
     for (const c of cars) {
       const local = c.id === me.id;
-      if (!local) incident(c.impact, false, me, time, length, audible);
+      if (!local) incident(c, me, time, length, audible);
       if (!audible || c.finish != null || !Number.isFinite(c.v)) continue;
       const ds = gap(c.s - me.s, length), dx = c.x - me.x;
       const distance = Math.hypot(dx, ds);
