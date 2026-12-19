@@ -42,9 +42,11 @@ jobs:
           mv templates ~/.local/share/godot/export_templates/4.8.stable
       - name: Test native client and ENet host
         run: |
+          set -euo pipefail
           godot --headless --path native --import
-          for suite in sim lan app sound effects; do
-            timeout 35 godot --headless --path native --script "res://tests/test_$suite.gd"
+          for suite in sim lan app sound effects damage; do
+            timeout 35 godot --headless --path native --script "res://tests/test_$suite.gd" 2>&1 | tee "$RUNNER_TEMP/$suite.log"
+            if grep -qE '^(SCRIPT )?ERROR:' "$RUNNER_TEMP/$suite.log"; then exit 1; fi
           done
       - name: Build desktop test packages
         run: |
