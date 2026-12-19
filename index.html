@@ -19,16 +19,18 @@
   <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6M9 21H3v-6"/></symbol>
   <symbol id="flag" viewBox="0 0 24 24"><path d="M4 21V4q4-2 8 0t8 0v10q-4 2-8 0t-8 0"/></symbol>
   <symbol id="pauseMark" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
+  <symbol id="mixer" viewBox="0 0 24 24"><path d="M3 6h2m4 0h12M3 12h11m4 0h3M3 18h5m4 0h9"/><circle cx="7" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="10" cy="18" r="2"/></symbol>
   <symbol id="wheel" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><circle cx="12" cy="12" r="2"/><path d="m3 10 7 1m4 0 7-1m-9 4v7"/></symbol>
 </svg>
 <nav id="toolbar">
   <button id="guide" aria-label="Commandes" title="Commandes"><svg><use href="#wheel"/></svg></button>
+  <button id="tune" aria-label="Son et effets" title="Son et effets"><svg><use href="#mixer"/></svg></button>
   <button id="audio" aria-label="Son" title="Son"><svg><use id="soundIcon" href="#volume"/></svg></button>
   <button id="full" aria-label="Plein écran" title="Plein écran"><svg><use href="#expand"/></svg></button>
 </nav>
 <main id="home">
   <div class="hero">
-    <div class="location"><svg viewBox="0 0 30 20"><rect fill="#ce2936" width="30" height="20"/><path fill="none" stroke="#005f43" stroke-width="1.4" d="m15 4 3.52 10.85-9.23-6.7h11.42l-9.23 6.7z"/></svg> El Jadida <span>/</span> Maroc</div>
+    <div class="location"><svg viewBox="0 0 30 20"><rect fill="#ce2936" width="30" height="20"/><path fill="none" stroke="#005f43" stroke-width="1.4" d="m15 4 3.52 10.85-9.23-6.7h11.42l-9.23 6.7z"/></svg> El Jadida <span>/</span> <span class="country">Maroc</span></div>
     <h1 aria-label="ZANQA RUSH">ZANQA<br><b>RUSH</b><i></i><i></i><i></i></h1>
     <div class="trackInfo">La Corniche <em></em> 1,91 km <em></em> 2 tours</div>
     <div class="actions">
@@ -54,6 +56,18 @@
   </div>
 </section>
 <div id="overlay" hidden>
+  <section class="panel" id="settings" hidden>
+    <small>ZR–27　 /　 Réglages</small>
+    <h2>Son et effets</h2>
+    <label for="engine">Moteurs <output id="engineValue" for="engine"></output></label>
+    <input type="range" id="engine" min="0" max="100" step="5">
+    <label for="effects">Route, pneus et chocs <output id="effectsValue" for="effects"></output></label>
+    <input type="range" id="effects" min="0" max="100" step="5">
+    <label for="shake">Secousses de caméra <output id="shakeValue" for="shake"></output></label>
+    <input type="range" id="shake" min="0" max="100" step="5">
+    <button class="btn" id="toggleSound"></button>
+    <button class="btn primary" id="closeSettings">Retour</button>
+  </section>
   <section class="panel" id="help" hidden>
     <small>ZR–27　 /　 Pilotage</small>
     <h2>Commandes</h2>
@@ -94,6 +108,7 @@
     <h2 id="stopTitle">Pause</h2>
     <p id="stopHint">Vise les losanges turquoise pour recharger la nitro.</p>
     <button id="resume" class="btn primary">Reprendre</button>
+    <button class="btn" id="tuneRace">Son et effets</button>
     <button id="restart" class="btn">Recommencer</button>
     <button class="flat back">Quitter la course</button>
   </section>
@@ -112,6 +127,7 @@
 <script src="src/medina.js"></script>
 <script src="src/world.js"></script>
 <script src="src/shaders.js"></script>
+<script src="src/effects.js"></script>
 <script src="src/renderer.js"></script>
 <script src="src/audio.js"></script>
 <script src="src/lan.js"></script>

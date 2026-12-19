@@ -45,7 +45,7 @@ test('Four-car deterministic race and standings',()=>{
 
 test('Each scene emits finite triangle buffers and valid draw bindings',()=>{
   const ctx={};
-  for(const f of ['sim','mesh','car','medina','world','shaders','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
+  for(const f of ['sim','mesh','car','medina','world','shaders','effects','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
   let draws=0;
   const render=ctx.Renderer({
     clear(){draws=0;},
@@ -68,7 +68,7 @@ test('UI smoke test with DOM and GPU doubles: menu, race, pause, replay and fini
   const ctx={location:{protocol:'file:'},innerHeight:720,innerWidth:1280,
     performance:{now:()=>0},requestAnimationFrame:fn=>callbacks.push(fn),addEventListener:(e,f)=>events[e]=f,
     document:{getElementById:id=>elements[id],documentElement:{},createElement:stub,createTextNode:t=>t,
-      addEventListener:dummy,querySelectorAll:s=>s==='.panel'?['help','connect','paused','lobby','results','errorPanel'].map(k=>elements[k]):[]}};
+      addEventListener:dummy,querySelectorAll:s=>s==='.panel'?['help','settings','connect','paused','lobby','results','errorPanel'].map(k=>elements[k]):[]}};
   ctx.window=ctx;
   for(const [,path] of html.matchAll(/<script src="([^"]+)"/g)){
     if(path==='src/game.js'){ctx.gpu=()=>({});ctx.Renderer=()=>dummy;}
@@ -76,6 +76,13 @@ test('UI smoke test with DOM and GPU doubles: menu, race, pause, replay and fini
   }
   assert.equal(elements.loading.hidden,true);
   assert.equal(elements.colors.children.length,6);
+  elements.tune.onclick();assert.equal(elements.settings.hidden,false);
+  assert.equal(elements.shake.value,'70');
+  for(const key of ['shake','engine','effects']){
+    elements[key].value='0';elements[key].oninput();assert.equal(elements[key+'Value'].textContent,'0 %');
+  }
+  elements.toggleSound.onclick();assert.equal(elements.toggleSound.textContent,'Activer le son');
+  elements.toggleSound.onclick();elements.closeSettings.onclick();assert.equal(elements.home.hidden,false);
   elements.multi.onclick();assert.equal(elements.offline.hidden,false);
   elements.solo.onclick();assert.equal(elements.hud.hidden,false);
   events.keydown({code:'ArrowUp',target:{},preventDefault:dummy});
@@ -83,6 +90,10 @@ test('UI smoke test with DOM and GPU doubles: menu, race, pause, replay and fini
   for(;i<80;)frame();
   assert.ok(+elements.speed.textContent>20);
   elements.pause.onclick();assert.equal(elements.paused.hidden,false);
+  const clock=elements.clock.textContent;
+  elements.tuneRace.onclick();frame();assert.equal(elements.settings.hidden,false);
+  events.keydown({code:'Escape'});frame();
+  assert.equal(elements.paused.hidden,false);assert.equal(elements.clock.textContent,clock);
   elements.resume.onclick();elements.restart.onclick();
   events.keydown({code:'ArrowUp',target:{},preventDefault:dummy});
   for(;i<2000&&elements.results.hidden;)frame();

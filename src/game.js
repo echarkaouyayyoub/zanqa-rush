@@ -13,7 +13,7 @@
   let render,screen='home',race=null,room=null,paused=false,playerId='me',previous=null,lastPacket=0;
   let startBest=0,paint=Sim.colors.includes(read('color'))?read('color'):Sim.colors[0];
   let muted=read('muted')==='true',toastTimer,last=performance.now(),accum=0,lastDraw=0;
-  let lap=1,signal=null,impact=0,boost=false,tile=-1,flash='',until=0;
+  let lap=1,signal=null,boost=false,tile=-1,flash='',until=0;
   const keys=new Set(),held=new Map();
   function alertUser(message) {
     set('alert',message);show('alert',true);clearTimeout(toastTimer);
@@ -48,7 +48,7 @@
   paintCar(paint);
   function begin(next,id) {
     playerId=id;race=next;paused=false;previous=null;accum=0;
-    startBest=+read('best');lap=1;signal=null;impact=0;boost=false;tile=-1;until=0;
+    startBest=+read('best');lap=1;signal=null;Sound.resetRace();boost=false;tile=-1;until=0;
     set('message','');set('signal','');
     resetInput();navigate('play');
   }
@@ -119,10 +119,26 @@
   function updateAudio() {
     Sound.mute(muted);save('muted',muted);
     $('soundIcon').setAttribute('href',muted?'#silent':'#volume');
+    set('toggleSound',muted?'Activer le son':'Couper le son');
     $('audio').setAttribute('aria-pressed',String(!muted));
   }
   updateAudio();
-  $('audio').onclick=()=>{muted=!muted;updateAudio();};
+  const levels={engine:1,effects:1,shake:.7};
+  function applyLevel(key,value){
+    if(Number.isFinite(value))levels[key]=Sim.clamp(value/100,0,1);
+    const percent=Math.round(levels[key]*100);
+    $(key).value=String(percent);
+    set(key+'Value',percent+' %');
+    Sound.setLevels(levels.engine,levels.effects);
+  }
+  for(const key of Object.keys(levels)){
+    applyLevel(key,Number(read(key,levels[key]*100)));
+    $(key).oninput=()=>{applyLevel(key,Number($(key).value));save(key,$(key).value);};
+  }
+  function closeSettings(){navigate(race?'paused':'home');}
+  $('tune').onclick=$('tuneRace').onclick=()=>navigate('settings');
+  $('closeSettings').onclick=closeSettings;
+  $('audio').onclick=$('toggleSound').onclick=()=>{muted=!muted;updateAudio();};
   if(!document.documentElement.requestFullscreen)show('full',false);
   $('full').onclick=async()=>{
     try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();}
@@ -154,7 +170,7 @@
   addEventListener('keydown',e=>{
     if(e.repeat)return;
     Sound.unlock();
-    if(e.code==='Escape'){if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
+    if(e.code==='Escape'){if(screen==='settings')closeSettings();else if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
     if(e.target.tagName==='INPUT'||e.target.tagName==='BUTTON')return;
     if(screen==='home'&&e.code==='Enter'){solo();return;}
     if(screen==='play'&&bindings[e.code]){e.preventDefault();keys.add(bindings[e.code]);}
@@ -194,7 +210,7 @@
     }
   }
   function hint(message,duration){flash=message;until=race.time+duration;}
-  function hud(me,controls){
+  function hud(me){
     const t=race.time,cars=race.cars;
     if(me.finish!==null){finish();return;}
     const cue=t<0?Math.ceil(-t):t<.88?'YALLAH !':'';
@@ -202,31 +218,33 @@
       if(cue!=='')Sound.event(t<0?'count':'go');
       set('signal',String(cue));signal=cue;
     }
-    if(me.hit!==impact){Sound.event('hit');impact=me.hit;}
     if(me.boost&&!boost)Sound.event('boost');
     boost=me.boost;
     $('hud').classList.toggle('boosted',boost);
     if(lap===1&&me.s>=Sim.length){lap=2;Sound.event('lap');hint('Dernier tour  ·  '+format(me.lapTime),2.2);}
     if(tile!==me.tile){hint('Zellige   +6 nitro',1);tile=me.tile;}
-    const note=t<until?flash:me.boost?'NITRO':me.drift?'DÉRAPAGE':t>2&&t<6?'Vise les losanges turquoise pour recharger la nitro':'';
+    const heavy=me.impact?.power>=.7 && t-me.impact.at<.65;
+    $('message').classList.toggle('heavy',heavy);
+    const note=heavy?'CHOC VIOLENT':t<until?flash:me.boost?'NITRO':me.drift?'DÉRAPAGE':t>2&&t<6?'Vise les losanges turquoise pour recharger la nitro':'';
     set('message',note);set('rank',(Sim.order(cars).indexOf(me)+1)+'/'+cars.length);
     set('lap','TOUR '+lap+' / '+Sim.laps);set('sector',Sim.sector(Math.max(0,me.s)));
     set('clock',format(t));set('speed',String(Math.round(me.v*3.6)));
     set('charge','NITRO　'+Math.floor(me.charge)+'%');
     $('bar').style.transform='scaleX('+me.charge/100+')';show('keys',t<7);
     minimap(cars,me);
-    Sound.tick(me.v*3.6,controls.gas,me.boost,me.drift);
   }
   function interpolated(now) {
-    if(!room||!previous||race.phase!=='race')return race.cars;
+    if(!room||!previous||race.phase!=='race')return race;
     const f=Sim.clamp((now-lastPacket)/50,0,1);
-    return race.cars.map(car=>{
+    const cars=race.cars.map(car=>{
       const before=previous.cars.find(p=>p.id===car.id);
       if(!before||car.finish!==null)return car;
       const copy={...car};
-      for(const k of ['s','x','turn','vx'])copy[k]=Sim.mix(before[k],car[k],f);
+      for(const k of ['s','x','turn','vx','yawKick'])copy[k]=Sim.mix(before[k],car[k],f);
       return copy;
     });
+    // Advance contacts and particle lifetimes on the same clock as the displayed cars.
+    return {cars,time:Sim.mix(previous.time,race.time,f)};
   }
   function resize(){
     const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt(2000000/(innerWidth*innerHeight)),2);
@@ -242,15 +260,17 @@
         while(accum>=1/60){Sim.step(race,{me:controls},1/60);accum-=1/60;}
       }
       const me=race.cars.find(c=>c.id===playerId);
-      if(screen==='play')hud(me,controls);
+      if(screen==='play')hud(me);
       else if(screen==='results'&&!room&&race.phase==='finished'&&!race.displayed){
         race.displayed=true;finish();
       }
     }
     if(screen==='play'||now-lastDraw>40){
       lastDraw=now;
-      const cars=race?interpolated(now):[];
-      render(canvas.width/canvas.height,now/1000,cars,cars.find(c=>c.id===playerId),paint);
+      const {cars,time}=race?interpolated(now):{cars:[],time:0};
+      const player=cars.find(c=>c.id===playerId);
+      if(screen==='play'&&player)Sound.drive(cars,player,time,Sim.length);
+      render(canvas.width/canvas.height,now/1000,cars,player,paint,time,levels.shake);
     }
     requestAnimationFrame(frame);
   }
