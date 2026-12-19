@@ -67,6 +67,7 @@ globalThis.Sim = (() => {
       id:p.id,name:p.name,color:p.color,bot:!!p.bot,slot:i,
       s:-8-6*Math.floor(i/2),x:i%2?2.35:-2.35,v:0,vx:0,turn:0,charge:42,
       gas:false,brake:false,boost:false,drift:false,wall:0,hit:0,grind:0,
+      dents:Array(12).fill(0),glass:[0,0,0,0],origins:[1,1,1,1],
       impact:null,touching:0,yawKick:0,stun:0,tile:-1,spark:0,finish:null,lapTime:0,split:0
     }))};
   }
@@ -78,9 +79,34 @@ globalThis.Sim = (() => {
     return {steer:clamp(correction,-1,1),gas:c.v<max,brake:false,
       nitro:Math.abs(bend)<.005 && c.charge>14 && c.v>33,drift:false};
   }
-  function impact(state,c,kind,power,side,end,s,x,kick) {
+  function damage(c,offset) {
+    // Front, rear, left, right. Sample each face left to right or nose to tail.
+    const hit=c.impact,pane=hit.end>0?0:hit.end<0?1:hit.side<0?2:3;
+    const focus=1+clamp(offset*1.25,-1,1),origin=focus<.5?0:focus>1.5?2:1;
+    hit.zone=pane*3+origin;
+    // Only closing speed loads the panel. Small taps stay elastic and successive
+    // strikes can crush only the remaining depth, with falloff away from contact.
+    const energy=hit.power*hit.power;
+    if(energy<=.03)return;
+    const previous=c.dents[hit.zone];
+    for(let i=0;i<3;i++) {
+      const zone=pane*3+i,weight=Math.max(0,1-.75*(i-focus)**2);
+      c.dents[zone]+=Math.round((100-c.dents[zone])*weight*(energy-.03)/.97);
+    }
+    // A buckled frame loads nearby glass sooner. The bumpers give the end
+    // panes more protection. Only a new fracture produces an event.
+    const stress=energy*(1+previous*.005)-(pane<2?.08:0);
+    const stage=stress>=.60?3:stress>=.46?2:stress>=.30?1:0;
+    if(stage>c.glass[pane]) {
+      c.glass[pane]=hit.fracture=stage;
+      c.origins[pane]=origin;
+      hit.pane=pane;
+    }
+  }
+  function impact(state,c,kind,power,side,end,s,x,kick,offset) {
     c.hit++;
-    c.impact={id:state.impactSeq,at:state.time,kind,power,side,end,s,x};
+    c.impact={id:state.impactSeq,at:state.time,kind,power,side,end,s,x,pane:-1,fracture:0};
+    damage(c,offset);
     // Positive yaw points left. Leave the brake available while the tyres regain grip.
     c.yawKick=kick*(.22+.6*power)*power;
     if(power>=.7) {
@@ -92,8 +118,12 @@ globalThis.Sim = (() => {
     const side=Math.sign(c.x),normal=side*c.vx;
     if(normal>1 && !c.wall && !c.grind) {
       const power=Math.min(1,normal/16);
+      // Match the incoming body angle. A parallel slide catches the door,
+      // turning into the wall catches the nose, countersteering can catch the tail.
+      const yaw=c.turn*(c.drift?.34:.09)+c.vx*.009-c.yawKick;
+      const offset=clamp(-side*yaw*5,-.8,.8);
       state.impactSeq++;
-      impact(state,c,'wall',power,side,0,c.s,side*half,side);
+      impact(state,c,'wall',power,side,0,c.s-offset*carLength/2,side*half,side,offset);
       c.wall=.42;
       c.v*=1-power*(.14+.36*power);
       c.vx=-side*normal*.45;
@@ -170,9 +200,12 @@ globalThis.Sim = (() => {
       const kick=side||-end;
       const rewind=Math.min(dt,-(end?gapS:gapX)/closing);
       const s=a.s+ds/2-(a.v+b.v)*rewind/2,x=(a.x+b.x-(a.vx+b.vx)*rewind)/2;
+      // Rewind both centres to first touch. Their midpoint gives mirrored local
+      // offsets in half-widths or half-lengths, even across the timing line.
+      const offset=end?(dx+(a.vx-b.vx)*rewind)/carWidth:-(ds+(a.v-b.v)*rewind)/carLength;
       state.impactSeq++;
-      impact(state,a,'car',power,side,end,s,x,kick);
-      impact(state,b,'car',power,-side||0,-end||0,s,x,-kick);
+      impact(state,a,'car',power,side,end,s,x,kick,offset);
+      impact(state,b,'car',power,-side||0,-end||0,s,x,-kick,-offset);
       if(end) {
         a.vx-=kick*power*5;b.vx+=kick*power*5;
       }

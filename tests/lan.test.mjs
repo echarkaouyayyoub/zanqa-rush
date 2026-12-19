@@ -10,6 +10,9 @@ import '../src/sim.js';
 const Sim = globalThis.Sim;
 const browserSource = await readFile(new URL('../src/lan.js', import.meta.url), 'utf8');
 
+const damage = ({ dents, glass, origins }) => JSON.stringify([dents, glass, origins]);
+const pristine = damage(Sim.create([{ id: 'new' }]).cars[0]);
+
 async function serve(t, sim = Sim, grace = 45) {
   const server = createLanServer(sim, grace);
   server.listen(0, '127.0.0.1');
@@ -65,7 +68,14 @@ test('Only game assets and same-origin requests are allowed', async t => {
 });
 
 test('Four distinct seats, restricted start, host transfer and room cleanup', async t => {
-  const { client } = await serve(t);
+  const { client } = await serve(t, {
+    ...Sim, create(players) {
+      const race = Sim.create(players);
+      race.time = -.25;
+      Object.assign(race.cars[1], { x: Sim.half - 1.07, v: 47, vx: 14 });
+      return race;
+    }
+  });
   const [a, b, c, d, e] = Array.from({ length: 5 }, client);
   await assert.rejects(b.lan.join('zzzz', 'B'), /introuvable/);
   await a.lan.create('أيوب', Sim.colors[1]);
@@ -88,10 +98,38 @@ test('Four distinct seats, restricted start, host transfer and room cleanup', as
   await b.lan.start();
   await until(() => c.frame.state?.phase === 'countdown');
   await assert.rejects(e.lan.join(code, 'Jad'), /en cours/);
+  await until(() => c.frame.state.cars[1].glass[3] > 0);
+  const beforeLeave = damage(c.frame.state.cars[1]);
   await b.lan.leave();
-  await until(() => c.frame.state.cars.length === 2 && c.frame.host === c.frame.id);
+  await until(() => [c, d].every(p => p.frame.state?.cars.length === 2 && p.frame.host === c.frame.id));
+  for (const p of [c, d]) {
+    assert.equal(p.frame.state.cars[0].id, c.frame.id);
+    assert.equal(damage(p.frame.state.cars[0]), beforeLeave);
+    assert.equal(damage(p.frame.state.cars[1]), pristine);
+  }
   await Promise.all([c.lan.leave(), d.lan.leave()]);
   await assert.rejects(e.lan.join(code, 'Jad'), /introuvable/);
+});
+
+test('Browser rejects old impact-only snapshots before exposing them to the renderer', async t => {
+  const { client } = await serve(t, {
+    ...Sim, create(players) {
+      const race = Sim.create(players);
+      delete race.cars[1].dents;
+      delete race.cars[1].glass;
+      delete race.cars[1].origins;
+      return race;
+    }
+  });
+  const a = client(), b = client();
+  await a.lan.create('Meriem');
+  await b.lan.join(a.frame.code, 'Sam');
+  await a.lan.start();
+  await until(() => a.errors.length && b.errors.length);
+  for (const c of [a, b]) {
+    assert.match(c.errors[0], /Versions incompatibles/);
+    assert.equal(c.frame.state, null);
+  }
 });
 
 test('The server simulates both clients, ignores forged distances and accepts a rematch', async t => {
@@ -151,12 +189,14 @@ test('Inputs are validated, expire on silence and stop at a disconnected stream'
   assert.equal((await post('input', { token, input: { ...input, gas: 'on' } })).status, 400);
   // Bypass the browser's input filter and verify what actually reaches the simulation.
   const forged = { time: 1000, s: 9999999, x: 8, finish: 1, impactSeq: 42,
-    impact: { id: 42, kind: 'wall', power: 1 }, grind: 1, yawKick: 2, stun: 9 };
+    dents: Array(12).fill(100), glass: [3, 3, 3, 3], origins: [0, 0, 0, 0],
+    impact: { id: 42, kind: 'wall', power: 1, zone: 0, pane: 0, fracture: 3 },
+    grind: 1, yawKick: 2, stun: 9 };
   assert.equal((await post('input', { token, ...forged, input: { ...input, ...forged } })).status, 204);
   await until(() => b.frame.state?.cars[0].v > 1);
   assert.deepEqual(accepted, input);
   assert.equal(b.frame.state.impactSeq, 0);
-  assert.ok(b.frame.state.cars.every(car => car.impact === null && car.finish === null));
+  assert.ok(b.frame.state.cars.every(car => car.impact === null && car.finish === null && damage(car) === pristine));
   await until(() => b.frame.state.cars[0].v === 0);
   assert.equal(b.frame.state.cars[0].id, id);
   assert.ok(b.frame.state.cars[0].s < 10);
@@ -185,8 +225,16 @@ test('Four HTTP drivers see the same rear hit and wall strike, then a clean rema
   const host = drivers[0].lan;
   await host.create('Lina');
   for (const [i, c] of drivers.slice(1).entries()) await c.lan.join(drivers[0].frame.code, 'Pilote ' + i);
+  // Simulate a spectator skipping every update around contact.
+  let skipped = 0;
+  const spectator = drivers[3];
+  spectator.lan.onstate = frame => {
+    if (frame.state?.impactSeq && frame.state.time < .2) skipped++;
+    else spectator.frame = frame;
+  };
   await host.start();
-  await until(() => drivers.every(c => c.frame.state?.phase === 'race' && c.frame.state.time >= .2));
+  await until(() => drivers.every(c => c.frame.state?.time >= .2));
+  assert.ok(skipped > 0);
   const [rear, front, wall, parked] = firstRace.cars;
   assert.equal(firstRace.impactSeq, 2);
   assert.equal(rear.impact.kind, 'car');
@@ -195,8 +243,15 @@ test('Four HTTP drivers see the same rear hit and wall strike, then a clean rema
   assert.equal(wall.impact.kind, 'wall');
   assert.notEqual(wall.impact.id, rear.impact.id);
   assert.equal(parked.impact, null);
-  const impacts = state => JSON.stringify(state.cars.map(car => car.impact));
-  for (const c of drivers) assert.equal(impacts(c.frame.state), impacts(firstRace));
+  assert.equal(damage(parked), pristine);
+  for (const [car, pane] of [[rear, 0], [front, 1], [wall, 3]]) {
+    assert.equal(car.impact.pane, pane);
+    assert.ok(car.glass[pane] > 0 && car.glass[pane] === car.impact.fracture);
+    assert.ok(car.dents[car.impact.zone] > 0);
+    assert.equal(car.impact.zone, pane * 3 + car.origins[pane]);
+  }
+  const contacts = state => JSON.stringify(state.cars.map(car => [car.id, car.impact, damage(car)]));
+  for (const c of drivers) assert.equal(contacts(c.frame.state), contacts(firstRace));
   await until(() => drivers.every(c => c.frame.state.phase === 'finished'));
   assert.equal(parked.finish, null);
   for (const c of drivers) assert.equal(JSON.stringify(c.frame.state), JSON.stringify(firstRace));
@@ -204,7 +259,8 @@ test('Four HTTP drivers see the same rear hit and wall strike, then a clean rema
   await until(() => drivers.every(c => c.frame.state.phase === 'countdown'));
   for (const c of drivers) {
     assert.equal(c.frame.state.impactSeq, 0);
-    assert.ok(c.frame.state.cars.every(car => car.impact === null && !car.grind && !car.yawKick && !car.stun));
+    assert.ok(c.frame.state.cars.every(car => car.impact === null && damage(car) === pristine
+      && !car.grind && !car.yawKick && !car.stun));
     assert.deepEqual(c.errors, []);
   }
 });

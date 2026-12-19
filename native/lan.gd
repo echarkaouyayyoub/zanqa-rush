@@ -6,10 +6,18 @@ signal frame(packet: Dictionary)
 signal failed(message: String)
 
 const PORT := 28742
-const FORMAT := 2 # Includes host-authored impact events and recovery state.
+const FORMAT := 3
 const LIMIT := 4
 const TIMEOUT := 8000
 const STEP := 1.0 / 60.0
+# Wire order for FORMAT 3. Send the full damage history with every car, even
+# when the event that caused it has already been superseded or lost.
+const CAR_FIELDS := [
+	"id", "name", "color", "bot", "slot", "s", "x", "v", "vx", "turn", "charge",
+	"gas", "brake", "boost", "drift", "wall", "hit", "grind", "touching", "yawKick",
+	"stun", "tile", "spark", "finish", "lapTime", "split", "dents", "glass", "origins"
+]
+const IMPACT_FIELDS := ["id", "at", "kind", "power", "side", "end", "s", "x", "zone", "pane", "fracture"]
 
 var finish_grace := 45.0
 var _sim: Object
@@ -142,10 +150,51 @@ func _remove_player(id: int) -> void:
 			return
 
 
+static func _pack_state(state: Dictionary) -> Dictionary:
+	# Omit repeated keys without rounding the race clock or car positions.
+	var packed := state.duplicate()
+	packed.cars = []
+	for car: Dictionary in state.cars:
+		var row := []
+		for key: String in CAR_FIELDS:
+			row.append(car[key])
+		var impact := []
+		if car.impact != null:
+			for key: String in IMPACT_FIELDS:
+				impact.append(car.impact[key])
+		row.append(impact)
+		packed.cars.append(row)
+	return packed
+
+
+static func _unpack_state(state: Dictionary) -> bool:
+	if not state.get("cars") is Array or state.cars.size() > LIMIT:
+		return false
+	var cars := []
+	for row: Variant in state.cars:
+		if not row is Array or row.size() != CAR_FIELDS.size() + 1:
+			return false
+		var car := {"impact": null}
+		for i in CAR_FIELDS.size():
+			car[CAR_FIELDS[i]] = row[i]
+		var impact: Variant = row.back()
+		if not impact is Array:
+			return false
+		if not impact.is_empty():
+			if impact.size() != IMPACT_FIELDS.size():
+				return false
+			car.impact = {}
+			for i in IMPACT_FIELDS.size():
+				car.impact[IMPACT_FIELDS[i]] = impact[i]
+		cars.append(car)
+	state.cars = cars
+	return true
+
+
 func _send(id: int, packet: Dictionary, reliable: bool) -> void:
 	var data := var_to_bytes(packet)
 	if _hosting:
-		# A four-car snapshot has repeated keys. Keep race updates in one datagram.
+		# Keep four-car race updates in one datagram.
 		data = data.compress(FileAccess.COMPRESSION_DEFLATE)
 	_peer.set_target_peer(id)
 	if reliable or data.size() > 1200:
@@ -159,7 +208,7 @@ func _broadcast(reliable: bool) -> void:
 	_serial += 1
 	var packet := {
 		"kind": "frame", "serial": _serial, "round": _round, "host": "1",
-		"players": _players, "state": null if _race.is_empty() else _race
+		"players": _players, "state": null if _race.is_empty() else _pack_state(_race)
 	}
 	for player: Dictionary in _players:
 		if player.id != "1":
@@ -167,6 +216,7 @@ func _broadcast(reliable: bool) -> void:
 			_send(int(player.id), packet, reliable)
 	packet.id = "1"
 	# UI interpolation must not mutate the host's authoritative state.
+	packet.state = null if _race.is_empty() else _race
 	frame.emit(packet.duplicate(true))
 
 
@@ -224,7 +274,7 @@ func _from_host(packet: Dictionary) -> void:
 		return
 	if not packet.get("players") is Array or packet.get("host") != "1":
 		return
-	if packet.get("state") != null and not packet.state is Dictionary:
+	if packet.get("state") != null and (not packet.state is Dictionary or not _unpack_state(packet.state)):
 		return
 	# Reliable lobby/results frames may cross an older unreliable race frame.
 	_serial = packet.serial

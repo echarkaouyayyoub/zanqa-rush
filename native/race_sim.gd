@@ -117,6 +117,8 @@ func create(players: Array) -> Dictionary:
 			"v": 0.0, "vx": 0.0, "turn": 0.0, "charge": 42.0,
 			"gas": false, "brake": false, "boost": false, "drift": false,
 			"wall": 0.0, "hit": 0, "grind": 0.0, "impact": null, "touching": 0,
+			"dents": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+			"glass": [0, 0, 0, 0], "origins": [1, 1, 1, 1],
 			"yawKick": 0.0, "stun": 0.0, "tile": -1, "spark": 0.0,
 			"finish": null, "lapTime": 0.0, "split": 0.0
 		})
@@ -134,13 +136,42 @@ func _bot_input(c: Dictionary) -> Dictionary:
 	}
 
 
+func _damage(c: Dictionary, offset: float) -> void:
+	# Front, rear, left, right. Sample each face left to right or nose to tail.
+	var hit: Dictionary = c.impact
+	var pane := 0 if hit.end > 0 else (1 if hit.end < 0 else (2 if hit.side < 0 else 3))
+	var focus := 1.0 + clampf(offset * 1.25, -1.0, 1.0)
+	var origin := 0 if focus < 0.5 else (2 if focus > 1.5 else 1)
+	hit.zone = pane * 3 + origin
+	# Only closing speed loads the panel. Small taps stay elastic and successive
+	# strikes can crush only the remaining depth, with falloff away from contact.
+	var energy: float = hit.power * hit.power
+	if energy <= 0.03:
+		return
+	var previous: int = c.dents[hit.zone]
+	for i in range(3):
+		var zone := pane * 3 + i
+		var weight := maxf(0.0, 1.0 - 0.75 * (i - focus) * (i - focus))
+		c.dents[zone] += roundi((100 - c.dents[zone]) * weight * (energy - 0.03) / 0.97)
+	# A buckled frame loads nearby glass sooner. The bumpers give the end
+	# panes more protection. Only a new fracture produces an event.
+	var stress := energy * (1.0 + previous * 0.005) - (0.08 if pane < 2 else 0.0)
+	var stage := 3 if stress >= 0.60 else (2 if stress >= 0.46 else (1 if stress >= 0.30 else 0))
+	if stage > c.glass[pane]:
+		c.glass[pane] = stage
+		c.origins[pane] = origin
+		hit.fracture = stage
+		hit.pane = pane
+
+
 func _impact(state: Dictionary, c: Dictionary, kind: String, power: float,
-		side: int, end: int, s: float, x: float, kick: int) -> void:
+		side: int, end: int, s: float, x: float, kick: int, offset: float) -> void:
 	c.hit += 1
 	c.impact = {
 		"id": state.impactSeq, "at": state.time, "kind": kind, "power": power,
-		"side": side, "end": end, "s": s, "x": x
+		"side": side, "end": end, "s": s, "x": x, "pane": -1, "fracture": 0
 	}
+	_damage(c, offset)
 	# Positive yaw points left. Leave the brake available while the tyres regain grip.
 	c.yawKick = kick * (0.22 + 0.6 * power) * power
 	if power >= 0.7:
@@ -154,8 +185,12 @@ func _wall(state: Dictionary, c: Dictionary, dt: float) -> void:
 	var normal: float = side * c.vx
 	if normal > 1.0 and c.wall == 0.0 and c.grind == 0.0:
 		var power := minf(1.0, normal / 16.0)
+		# Match the incoming body angle. A parallel slide catches the door,
+		# turning into the wall catches the nose, countersteering can catch the tail.
+		var yaw: float = c.turn * (0.34 if c.drift else 0.09) + c.vx * 0.009 - c.yawKick
+		var offset := clampf(-side * yaw * 5.0, -0.8, 0.8)
 		state.impactSeq += 1
-		_impact(state, c, "wall", power, side, 0, c.s, side * half, side)
+		_impact(state, c, "wall", power, side, 0, c.s - offset * CAR_LENGTH / 2, side * half, side, offset)
 		c.wall = 0.42
 		c.v *= 1.0 - power * (0.14 + 0.36 * power)
 		c.vx = -side * normal * 0.45
@@ -260,9 +295,13 @@ func _contact(state: Dictionary, a: Dictionary, b: Dictionary, dt: float) -> voi
 		var rewind := minf(dt, -(gap_s if end != 0 else gap_x) / closing)
 		var s: float = a.s + ds / 2 - (a.v + b.v) * rewind / 2
 		var x: float = (a.x + b.x - (a.vx + b.vx) * rewind) / 2
+		# Rewind both centres to first touch. Their midpoint gives mirrored local
+		# offsets in half-widths or half-lengths, even across the timing line.
+		var offset: float = (dx + (a.vx - b.vx) * rewind) / CAR_WIDTH if end != 0 \
+				else -(ds + (a.v - b.v) * rewind) / CAR_LENGTH
 		state.impactSeq += 1
-		_impact(state, a, "car", power, side, end, s, x, kick)
-		_impact(state, b, "car", power, -side, -end, s, x, -kick)
+		_impact(state, a, "car", power, side, end, s, x, kick, offset)
+		_impact(state, b, "car", power, -side, -end, s, x, -kick, -offset)
 		if end != 0:
 			a.vx -= kick * power * 5.0
 			b.vx += kick * power * 5.0
