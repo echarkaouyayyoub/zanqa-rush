@@ -14,6 +14,7 @@
   let startBest=0,paint=Sim.colors.includes(read('color'))?read('color'):Sim.colors[0];
   let muted=read('muted')==='true',toastTimer,last=performance.now(),accum=0,lastDraw=0;
   let lap=1,signal=null,boost=false,tile=-1,flash='',until=0;
+  let mapOpen=false, overview;
   const keys=new Set(),held=new Map();
   function alertUser(message) {
     set('alert',message);show('alert',true);clearTimeout(toastTimer);
@@ -49,6 +50,8 @@
   paintCar(paint);
   function begin(next,id) {
     playerId=id;race=next;paused=false;previous=null;accum=0;
+    closeCityMap();
+    show('mapToggle',!!race.city);show('osmCredit',!!race.city);
     startBest=+read('best');lap=1;signal=null;Sound.resetRace();boost=false;tile=-1;until=0;
     set('message','');set('signal','');
     resetInput();navigate('play');
@@ -59,6 +62,10 @@
       ...['Inès','Amine','Yanis'].map((name,i)=>({id:'bot'+i,name,color:other[i],bot:true}))];
     begin(Sim.create(players),'me');
   }
+  const cityRace=()=>begin(City.create(City.network,paint),'me');
+  show('city',!!City.network);
+  if(City.network)$('city').onclick=cityRace;
+  const retry=()=>race?.city?cityRace():solo();
   function row(parent,p,desc){
     const line=document.createElement('div'),dot=document.createElement('i'),value=document.createElement('b');
     line.className='pair';dot.style.background=p.color;value.textContent=desc;
@@ -69,20 +76,20 @@
     if(screen!=='results') {
       const returning=screen==='inspect'&&inspectFrom==='results';
       navigate('results');if(!returning)Sound.event('finish');
-      if(c.finish!==null&&(!startBest||c.finish<startBest))save('best',c.finish);
+      if(!race.city&&c.finish!==null&&(!startBest||c.finish<startBest))save('best',c.finish);
     }
-    set('outcome',c.finish===null?'Hors délai':place===1?'Victoire !':place+'ᵉ place');
+    set('outcome',race.city?'Retour validé':c.finish===null?'Hors délai':place===1?'Victoire !':place+'ᵉ place');
     $('scores').replaceChildren();
     for(const [i,p] of order.entries()){
       const label=p.finish===null?(race.phase==='finished'?'Hors délai':'En piste'):i===0?format(p.finish):'+'+(p.finish-order[0].finish).toFixed(3)+' s';
       row('scores',{...p,name:(i+1)+'  '+p.name},label);
     }
     const record=!startBest||c.finish<startBest?'Nouveau record personnel !':'Record personnel　'+format(startBest);
-    set('record',c.finish===null?'La course est terminée. Lance une revanche.':'Ton chrono　'+format(c.finish)+'　·　'+record);
+    set('record',race.city?'Point B validé · Retour au point A':c.finish===null?'La course est terminée. Lance une revanche.':'Ton chrono　'+format(c.finish)+'　·　'+record);
     const waiting=room&&race.phase!=='finished',guest=room&&room.host!==playerId;
     const insufficient=room&&room.players.length<2;
     $('again').disabled=!!(waiting||guest||insufficient);
-    set('again',waiting?'Course en cours…':insufficient?'En attente d’un pilote':guest?'En attente de l’hôte':'Revanche');
+    set('again',race.city?'Nouveaux points':waiting?'Course en cours…':insufficient?'En attente d’un pilote':guest?'En attente de l’hôte':'Revanche');
   }
   function lobby(){
     if(screen!=='lobby'){race=previous=null;navigate('lobby');}
@@ -114,9 +121,10 @@
   $('create').onclick=network(()=>Lan.create(username(),paint));
   $('join').onclick=network(()=>Lan.join($('code').value,username(),paint));
   $('start').onclick=network(Lan.start);
-  $('again').onclick=network(()=>room?Lan.start():solo());
+  $('again').onclick=network(()=>room?Lan.start():retry());
   $('guide').onclick=()=>navigate('help');
-  $('solo').onclick=$('restart').onclick=solo;
+  $('solo').onclick=solo;
+  $('restart').onclick=retry;
   for(const b of document.querySelectorAll('.back'))b.onclick=home;
   function updateAudio() {
     Sound.mute(muted);save('muted',muted);
@@ -150,7 +158,7 @@
     if(screen==='play'){
       paused=!room;
       set('stopTitle',room?'Menu de course':'Pause');
-      set('stopHint',room?'La course se poursuit pour tous les pilotes.':'Vise les losanges turquoise pour recharger la nitro.');
+      set('stopHint',room?'La course se poursuit pour tous les pilotes.':race.city?'Passe par B, puis reviens à A. Ouvre la carte avec M.':'Vise les losanges turquoise pour recharger la nitro.');
       show('restart',!room);navigate('paused');
     }else if(screen==='paused'){paused=false;navigate('play');}
   }
@@ -215,7 +223,7 @@
   addEventListener('keydown',e=>{
     if(e.repeat)return;
     Sound.unlock();
-    if(e.code==='Escape'){if(screen==='inspect')closeInspect();else if(screen==='settings')closeSettings();else if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
+    if(e.code==='Escape'){if(screen==='play'&&mapOpen)closeCityMap();else if(screen==='inspect')closeInspect();else if(screen==='settings')closeSettings();else if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
     if(screen==='inspect'&&e.code.startsWith('Arrow')){
       e.preventDefault();
       if(e.code==='ArrowLeft'||e.code==='ArrowRight')targetAngle+=e.code==='ArrowLeft'?-Math.PI/4:Math.PI/4;
@@ -224,6 +232,7 @@
     }
     if(e.target.tagName==='INPUT'||e.target.tagName==='BUTTON')return;
     if(screen==='home'&&e.code==='Enter'){solo();return;}
+    if(screen==='play'&&race.city&&e.code==='KeyM'){toggleCityMap();return;}
     if(screen==='play'&&bindings[e.code]){e.preventDefault();keys.add(bindings[e.code]);}
   });
   addEventListener('keyup',e=>keys.delete(bindings[e.code]));
@@ -250,6 +259,65 @@
     };
   }
   const path=Array.from({length:240},(_,i)=>Sim.center(i*Sim.length/240));
+  function closeCityMap() {
+    mapOpen=false;
+    $('map').classList.remove('overview');
+    $('mapToggle').setAttribute('aria-pressed','false');
+    $('mapToggle').setAttribute('aria-label','Agrandir la carte');
+  }
+  function toggleCityMap() {
+    if (mapOpen) {closeCityMap();return;}
+    mapOpen=true;
+    $('map').classList.add('overview');
+    $('mapToggle').setAttribute('aria-pressed','true');
+    $('mapToggle').setAttribute('aria-label','Réduire la carte');
+  }
+  $('mapToggle').onclick=toggleCityMap;
+
+  function drawRoads(ctx,roads,at,full) {
+    ctx.fillStyle='#101d2b';ctx.fillRect(0,0,400,400);
+    ctx.lineCap='round';
+    ctx.beginPath();
+    for (const line of City.network.data.coast) {
+      ctx.moveTo(...at(line[0]));
+      for (let i=1;i<line.length;i++)ctx.lineTo(...at(line[i]));
+    }
+    ctx.lineWidth=full?1.7:3;ctx.strokeStyle='#4599ac';ctx.stroke();
+    for (const [kind,color] of ['#697d92','#9aaebf','#e5d4ab'].entries()) {
+      ctx.beginPath();
+      for (const road of roads) if (road.kind===kind) {
+        ctx.moveTo(...at(road.a));ctx.lineTo(...at(road.b));
+      }
+      ctx.strokeStyle=color;ctx.lineWidth=(full?1.05:2.1)+kind*(full?.32:1.2);ctx.stroke();
+    }
+  }
+  function cityMap(me) {
+    const network=City.network;
+    const [west,north,east,south]=network.bounds;
+    const scale=mapOpen?360/Math.max(east-west,south-north):.85;
+    const cx=mapOpen?(west+east)/2:me.cityX,cz=mapOpen?(north+south)/2:me.cityZ;
+    const at=([x,z])=>[200+(x-cx)*scale,200+(z-cz)*scale];
+    if (mapOpen) {
+      if (!overview) {
+        overview=document.createElement('canvas');overview.width=overview.height=400;
+        drawRoads(overview.getContext('2d'),network.roads,at,true);
+      }
+      map.drawImage(overview,0,0);
+    } else drawRoads(map,City.roadsNear(network,cx,cz,260),at,false);
+    for (const [label,node,color] of [['A',race.city.from,'#dcff31'],['B',race.city.to,'#50ffe0']]) {
+      const [x,y]=at(network.nodes[node]);
+      const active=label===(race.city.passed?'A':'B');
+      if (!active&&(x<15||x>385||y<15||y>385))continue;
+      const dx=Sim.clamp(x,17,383),dy=Sim.clamp(y,17,383);
+      map.beginPath();map.arc(dx,dy,active?15:11,0,Math.PI*2);
+      map.fillStyle=color;map.fill();map.fillStyle='#111d2c';
+      map.font='bold 16px sans-serif';map.textAlign='center';map.textBaseline='middle';map.fillText(label,dx,dy+1);
+    }
+    const [x,y]=at([me.cityX,me.cityZ]);
+    map.save();map.translate(x,y);map.rotate(-me.heading);
+    map.beginPath();map.moveTo(0,-12);map.lineTo(8,8);map.lineTo(0,5);map.lineTo(-8,8);map.closePath();
+    map.lineWidth=3;map.strokeStyle='#101d2b';map.stroke();map.fillStyle='white';map.fill();map.restore();
+  }
   function minimap(cars,me){
     const at=p=>[46+p[0]*.72,220+p[2]*.72];
     map.clearRect(0,0,400,400);map.lineJoin='round';
@@ -272,17 +340,26 @@
     if(me.boost&&!boost)Sound.event('boost');
     boost=me.boost;
     $('hud').classList.toggle('boosted',boost);
-    if(lap===1&&me.s>=Sim.length){lap=2;Sound.event('lap');hint('Dernier tour  ·  '+format(me.lapTime),2.2);}
+    if(!race.city&&lap===1&&me.s>=Sim.length){lap=2;Sound.event('lap');hint('Dernier tour  ·  '+format(me.lapTime),2.2);}
+    if(race.city?.passed&&lap===1){lap=2;Sound.event('lap');hint('Point B validé',2.2);}
     if(tile!==me.tile){hint('Zellige   +6 nitro',1);tile=me.tile;}
     const heavy=me.impact?.power>=.7 && t-me.impact.at<.65;
     $('message').classList.toggle('heavy',heavy);
-    const note=heavy?'CHOC VIOLENT':t<until?flash:me.boost?'NITRO':me.drift?'DÉRAPAGE':t>2&&t<6?'Vise les losanges turquoise pour recharger la nitro':'';
-    set('message',note);set('rank',(Sim.order(cars).indexOf(me)+1)+'/'+cars.length);
-    set('lap','TOUR '+lap+' / '+Sim.laps);set('sector',Sim.sector(Math.max(0,me.s)));
+    const note=heavy?'CHOC VIOLENT':t<until?flash:me.boost?'NITRO':me.drift?'DÉRAPAGE':t>2&&t<6?
+      (race.city?'Carte M · Frein maintenu pour reculer':'Vise les losanges turquoise pour recharger la nitro'):'';
+    set('message',note);
+    if(race.city) {
+      const [x,z]=City.target(City.network,race.city);
+      set('rank',race.city.passed?'A':'B');set('lap',race.city.passed?'Retour au départ':'Point de passage');
+      set('sector',Math.round(Math.hypot(x-me.cityX,z-me.cityZ))+' m');
+    } else {
+      set('rank',(Sim.order(cars).indexOf(me)+1)+'/'+cars.length);
+      set('lap','TOUR '+lap+' / '+Sim.laps);set('sector',Sim.sector(Math.max(0,me.s)));
+    }
     set('clock',format(t));set('speed',String(Math.round(me.v*3.6)));
     set('charge','NITRO　'+Math.floor(me.charge)+'%');
     $('bar').style.transform='scaleX('+me.charge/100+')';show('keys',t<7);
-    minimap(cars,me);
+    if(race.city)cityMap(me);else minimap(cars,me);
   }
   function interpolated(now) {
     if(!room||!previous||race.phase!=='race')return race;
@@ -308,7 +385,11 @@
       if(room&&race.phase!=='finished')Lan.input(controls);
       else if(!room&&race.phase!=='finished'){
         accum+=dt;
-        while(accum>=1/60){Sim.step(race,{me:controls},1/60);accum-=1/60;}
+        while(accum>=1/60){
+          if(race.city)City.step(City.network,race,controls,1/60);
+          else Sim.step(race,{me:controls},1/60);
+          accum-=1/60;
+        }
       }
       const me=race.cars.find(c=>c.id===playerId);
       if(screen==='play')hud(me);
@@ -321,7 +402,7 @@
       const {cars,time}=race?interpolated(now):{cars:[],time:0};
       const player=cars.find(c=>c.id===playerId);
       if(screen==='play'&&player)Sound.drive(cars,player,time,Sim.length);
-      render(canvas.width/canvas.height,now/1000,cars,player,paint,time,levels.shake,screen==='inspect'?inspection(dt):null);
+      render(canvas.width/canvas.height,now/1000,cars,player,paint,time,levels.shake,screen==='inspect'?inspection(dt):null,race?.city);
     }
     requestAnimationFrame(frame);
   }

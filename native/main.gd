@@ -5,6 +5,7 @@ const ACCENT := Color("dcff31")
 const CYAN := Color("50ffe0")
 const INK := Color("091426ed")
 var sim := preload("res://race_sim.gd").new()
+var city_sim := preload("res://city_sim.gd").new()
 var scenery := preload("res://scenery.gd").new()
 var lan := preload("res://lan.gd").new()
 var audio := preload("res://sound.gd").new()
@@ -38,6 +39,8 @@ var inspect_id := ""
 var inspect_angle := 0.0
 var target_angle := 0.0
 var drag_index := -1
+var map_open := false
+var last_city_passed := false
 
 
 func _ready() -> void:
@@ -70,6 +73,8 @@ func _ready() -> void:
 	audio.set_levels(levels.engine, levels.effects)
 	audio.mute(muted)
 	scenery.setup(sim)
+	if FileAccess.file_exists("res://generated/city.json"):
+		city_sim.setup(JSON.parse_string(FileAccess.get_file_as_string("res://generated/city.json")))
 	notice = Label.new()
 	ui.add_child(notice)
 	notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -197,11 +202,15 @@ func _home() -> void:
 	_label("ZANQA", Rect2(x, y+11, 470, 156), 146, Color.WHITE, true)
 	_label("RUSH", Rect2(x, y+119, 416, 156), 146, ACCENT, true)
 	_label("La Corniche    /    1,91 km    /    2 tours", Rect2(x, y+299, 470, 36), 20)
-	_button("COURSE RAPIDE", Rect2(x, y+356, 360, 68), _solo, true, 34)
-	_button("MULTIJOUEUR    /    WI-FI", Rect2(x, y+438, 360, 68), _connect_menu)
+	var offset := 0.0
+	if city_sim.points.size() > 1:
+		_button("EL JADIDA  /  VILLE", Rect2(x, y+356, 360, 64), _city_race, true, 34)
+		offset = 74.0
+	_button("COURSE RAPIDE", Rect2(x, y+356+offset, 360, 68), _solo, offset == 0.0, 34)
+	_button("MULTIJOUEUR    /    WI-FI", Rect2(x, y+438+offset, 360, 68), _connect_menu)
 	var best := float(profile.get_value("driver", "best", 0.0))
 	if best > 0:
-		_label("RECORD     "+_time(best), Rect2(x, y+517, 360, 36), 20, CYAN)
+		_label("RECORD     "+_time(best), Rect2(x, y+517+offset, 360, 36), 20, CYAN)
 	_button("RÉGLAGES", Rect2(size.x-443, 28, 139, 52), _settings, false, 23)
 	_button("COMMANDES", Rect2(size.x-291, 28, 144, 52), _guide, false, 23)
 	_button("MUET" if muted else "SON", Rect2(size.x-134, 28, 103, 52), _mute, false, 23)
@@ -376,6 +385,20 @@ func _solo() -> void:
 	_begin(sim.create(players), "me")
 
 
+func _city_race() -> void:
+	if not scenery.load_city():
+		_error("Décor de la ville manquant. Exécute node tools/bake.mjs puis relance le jeu.")
+		return
+	_begin(city_sim.create(sim, paint), "me")
+
+
+func _restart() -> void:
+	if race.has("city"):
+		_city_race()
+	else:
+		_solo()
+
+
 func _begin(state: Dictionary, id: String) -> void:
 	player = id
 	race = state
@@ -385,6 +408,8 @@ func _begin(state: Dictionary, id: String) -> void:
 	last_cue = ""
 	last_tile = -1
 	tile_at = -1.0
+	map_open = false
+	last_city_passed = false
 	_hud()
 
 
@@ -420,6 +445,26 @@ func _hud() -> void:
 	else:
 		_panel(Rect2(32,size.y-87,670,55))
 		_label("Z / S   Gaz et frein       Q / D   Direction       Espace   Drift       Maj   Nitro", Rect2(50,size.y-87,650,55),18)
+	if race.has("city"):
+		var map := preload("res://city_map.gd").new()
+		map.network = city_sim
+		map.overview = map_open
+		var dimension := minf(size.x*0.76,size.y*0.74) if map_open else 164.0
+		var origin := (size-Vector2.ONE*dimension)*0.5 if map_open else Vector2(31,size.y-(310.0 if show_touch else 275.0))
+		var viewport := Control.new()
+		viewport.clip_contents = true
+		_place(viewport, Rect2(origin,Vector2.ONE*dimension))
+		viewport.add_child(map)
+		map.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		map.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		fields.city_map = map
+		_label("© OpenStreetMap · ODbL", Rect2(31,111,240,28), 14)
+		_button("M", Rect2(249,114,66,44), _toggle_city_map, map_open, 24)
+
+
+func _toggle_city_map() -> void:
+	map_open = not map_open
+	_hud()
 
 
 func _pause_menu() -> void:
@@ -429,7 +474,7 @@ func _pause_menu() -> void:
 	if not room.is_empty():
 		_label("La partie continue pour les autres pilotes.",Rect2(p.x,p.y+106,488,54),20)
 	else:
-		_button("RECOMMENCER", Rect2(p.x,p.y+105,488,60),_solo)
+		_button("NOUVEAUX POINTS" if race.has("city") else "RECOMMENCER", Rect2(p.x,p.y+105,488,60),_restart)
 	_button("REPRENDRE", Rect2(p.x,p.y+180,488,60),_hud,true)
 	_button("SON ET EFFETS", Rect2(p.x,p.y+255,488,60),_settings)
 	_button("VOIR LES DÉGÂTS", Rect2(p.x,p.y+330,488,60),_inspect)
@@ -446,6 +491,14 @@ func _results() -> void:
 	_page("finish")
 	if first:
 		audio.event("finish")
+	if race.has("city"):
+		var p := _dialog("RETOUR VALIDÉ", 424)
+		_label("Point B validé · Retour au point A", Rect2(p.x,p.y+99,490,48),20,CYAN)
+		_label("CHRONO   "+_time(race.cars[0].finish), Rect2(p.x,p.y+148,488,64),34,Color.WHITE,true)
+		_button("NOUVEAUX POINTS", Rect2(p.x,p.y+239,488,62), _city_race,true)
+		_button("MENU PRINCIPAL", Rect2(p.x,p.y+322,488,62), _home)
+		fields.replay = true
+		return
 	var order: Array = sim.order(race.cars)
 	var p := _dialog("VICTOIRE !" if order[0].id == player and order[0].finish != null else "ARRIVÉE", 586)
 	for i in order.size():
@@ -550,7 +603,9 @@ func _input(e: InputEvent) -> void:
 		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_ESCAPE:
-			if screen == "play":
+			if screen == "play" and map_open:
+				_toggle_city_map()
+			elif screen == "play":
 				_pause_menu()
 			elif screen == "pause":
 				_hud()
@@ -560,6 +615,8 @@ func _input(e: InputEvent) -> void:
 				_home()
 		elif e.keycode == KEY_ENTER and screen == "home":
 			_solo()
+		elif e.keycode == KEY_M and screen == "play" and race.has("city"):
+			_toggle_city_map()
 	if (e is InputEventScreenTouch or e is InputEventScreenDrag) and screen == "play":
 		fingers.erase(e.index)
 		if e is InputEventScreenDrag or e.pressed:
@@ -591,7 +648,9 @@ func _physics_process(_dt: float) -> void:
 	if screen != "play":
 		return
 	var controls := _controls()
-	if room.is_empty():
+	if race.has("city"):
+		city_sim.step(race, controls, 1.0/60.0)
+	elif room.is_empty():
 		sim.step(race, {player: controls}, 1.0/60.0)
 	else:
 		lan.input_controls(controls)
@@ -623,7 +682,12 @@ func _process(_delta: float) -> void:
 			me = c
 	if me.is_empty():
 		return
-	scenery.update_view(cars, me, paint, view_time, levels.shake)
+	var city: Dictionary = race.get("city",{})
+	var viewing_city := not city.is_empty()
+	if viewing_city:
+		city = city.duplicate()
+		city.target = city_sim.target(city)
+	scenery.update_view(cars, me, paint, view_time, levels.shake, {}, city)
 	if screen != "play":
 		return
 	if me.finish != null:
@@ -649,6 +713,16 @@ func _process(_delta: float) -> void:
 	fields.speed.text = "%d KM/H" % roundi(me.v*3.6)
 	fields.time.text = _time(race.time)
 	fields.gauge.size.x = me.charge * 1.8
+	if viewing_city:
+		if city.passed and not last_city_passed:
+			audio.event("lap")
+			last_city_passed = true
+		fields.hint.text = "Frein maintenu pour reculer" if race.time > 2 and race.time < 6 else ""
+		fields.sector.text = "%d m" % roundi(Vector2(me.cityX,me.cityZ).distance_to(city.target))
+		fields.lap.text = "Retour au départ" if city.passed else "Point de passage"
+		fields.rank.text = "A" if city.passed else "B"
+		fields.city_map.update_map(me, city)
+		return
 	fields.sector.text = sim.sector(maxf(0,me.s))
 	fields.lap.text = "TOUR   %d / 2" % (2 if me.s >= sim.length else 1)
 	fields.rank.text = "%d/%d" % [sim.order(cars).find(me)+1,cars.size()]
