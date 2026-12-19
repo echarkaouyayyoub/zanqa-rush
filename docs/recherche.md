@@ -14,25 +14,13 @@
 
 Pour une application ciblant Android 17 ou plus, anticiper [l’autorisation de réseau local](https://developer.android.com/privacy-and-security/local-network-permission?hl=en) pour les connexions directes. Une WebView hérite des droits de l’application hôte. Utiliser un réseau privé de confiance pour les essais du prototype, sans exposer son serveur à Internet.
 
-## Réseau routier d’El Jadida
+## Un premier tronçon reconnaissable à El Jadida
 
-Le mode Ville utilise la géométrie et les jonctions des voies cartographiées par OpenStreetMap dans la zone `33.19, -8.56, 33.278, -8.445` (sud, ouest, nord, est). L’extrait contient les axes principaux, les rues résidentielles, les voies de service, les ruelles, les sentiers et les passages piétons. Les données privées, fermées et en projet sont filtrées. La date et les identifiants OpenStreetMap des voies retenues figurent dans `src/el-jadida-data.js`.
+Le tracé actuel est fictif. Pour la prochaine version, conserver le front de mer comme repère et réserver les variantes imaginaires aux portions de liaison. Les [remparts et bastions de Mazagan](https://whc.unesco.org/en/list/1058/) offrent une silhouette caractéristique à modéliser.
 
-La carte projette les coordonnées en mètres sur un sol plat. La largeur minimale des passages, les bâtiments stylisés, les balises et la circulation dans les deux sens relèvent du jeu. La Corniche conserve son tracé fictif.
-
-Pour actualiser le réseau, exécuter une fois la requête ci-dessous, importer son résultat puis générer les deux versions hors ligne.
-
-```sh
-curl -fSs --max-time 120 \
-  -A 'ZanqaRush/0.3 (+https://github.com/echarkaouyayyoub/zanqa-rush)' \
-  --data-urlencode 'data=[out:json][timeout:60];(way["highway"](33.19,-8.56,33.278,-8.445);way["natural"="coastline"](33.19,-8.56,33.278,-8.445););out geom qt;' \
-  https://overpass-api.de/api/interpreter -o /tmp/zanqa-el-jadida.osm.json
-node tools/import-city.mjs /tmp/zanqa-el-jadida.osm.json
-node tools/bake.mjs
-node tools/build.mjs
-```
-
-Le réseau stocké dans `src/el-jadida-data.js` est disponible sous ODbL 1.0. [© les contributeurs d’OpenStreetMap](https://www.openstreetmap.org/copyright) · [Attribution pour les jeux](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#Computer_games_and_simulations)
+1. Découper la zone utile dans [l’extrait OpenStreetMap du Maroc fourni par Geofabrik](https://download.geofabrik.de/africa/morocco.html). Conserver la date et les identifiants des voies retenues.
+2. Convertir les coordonnées en mètres, vérifier les carrefours sur place et faire reconnaître le parcours par des habitants. Conserver les raccourcis inventés dans une couche séparée.
+3. Avant diffusion, documenter les transformations et vérifier le partage des données dérivées sous ODbL. Pour le parcours concerné, prévoir dans les crédits la mention [© les contributeurs d’OpenStreetMap](https://www.openstreetmap.org/copyright) et la licence, conformément au [guide pour les jeux](https://osmfoundation.org/wiki/Licence/Attribution_Guidelines#Computer_games_and_simulations).
 
 ## Critères proposés pour la bêta
 

@@ -8,8 +8,8 @@
   const Lan = globalThis.Lan = {
     available: /^https?:$/.test(location.protocol),
     onstate: () => {}, onerror: () => {},
-    create: (name, color) => open('create', { name, color }),
-    join: (code, name, color) => open('join', { code, name, color }),
+    create: (name, color, model='zr27') => open('create', { name, color, model, mapId:globalThis.Sim?.map?.id??'legacy' }),
+    join: (code, name, color, model='zr27') => open('join', { code, name, color, model, mapId:globalThis.Sim?.map?.id??'legacy' }),
     start, input, leave
   };
 
@@ -79,7 +79,10 @@
 
   function compatibleCar(car) {
     const hit = car?.impact;
-    return damageArray(car?.dents, 12, 100) && damageArray(car.glass, 4, 3)
+    return ['golf','m3','mustang','zr27'].includes(car?.model) && [car?.pitch,car?.roll,car?.ride,car?.wheelDistance,car?.heading,car?.steerAngle].every(Number.isFinite)
+      && Math.abs(car.pitch)<=.066 && Math.abs(car.roll)<=.061 && Math.abs(car.ride)<=.066 && car.wheelDistance>=0
+      && Math.abs(car.heading)<=1.050001 && Math.abs(car.steerAngle)<=.480001
+      && damageArray(car?.dents, 12, 100) && damageArray(car.glass, 4, 3)
       && damageArray(car.origins, 4, 2)
       && (hit === null || (Number.isInteger(hit?.zone) && hit.zone >= 0 && hit.zone < 12
         && Number.isInteger(hit.pane) && hit.pane >= -1 && hit.pane < 4
@@ -110,8 +113,8 @@
           }, 1000);
           ready();
         }
-        if (frame.state && (!Number.isInteger(frame.state.impactSeq)
-            || !Array.isArray(frame.state.cars) || !frame.state.cars.every(compatibleCar))) {
+        if ((globalThis.Sim?.map && frame.mapId!==globalThis.Sim.map.id) || (frame.state && (!Number.isInteger(frame.state.impactSeq)
+            || !Array.isArray(frame.state.cars) || !frame.state.cars.every(compatibleCar)))) {
           reset(session);
           Lan.onerror('Versions incompatibles. Redémarre le serveur et recharge le jeu sur chaque appareil.');
           return;

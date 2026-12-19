@@ -3,7 +3,27 @@ render_mode unshaded, cull_disabled, fog_disabled, shadows_disabled;
 
 varying vec3 point_ws;
 varying vec3 normal_ws;
-varying vec4 body;
+varying vec4 zr_body;
+varying vec3 zr_route;
+varying float zr_height;
+varying vec3 zr_axis_x;
+varying vec3 zr_axis_y;
+varying vec3 zr_axis_z;
+uniform sampler2D sunMap : filter_nearest, repeat_disable;
+uniform sampler2D surfaceMap : filter_linear_mipmap, repeat_enable;
+uniform vec2 zr_road = vec2(0.0);
+uniform float wheelSpin = 0.0;
+uniform vec2 zr_steering = vec2(0.0);
+uniform float wheelSpinSplit = 0.0;
+uniform vec3 zr_front_wheel = vec3(.88,.351,-1.32);
+uniform vec3 zr_rear_wheel = vec3(.88,.351,1.32);
+uniform vec3 sunProjection = vec3(72.0,360.0,640.0);
+uniform float isRealMap = 0.0;
+uniform float cityMode = 0.0;
+uniform float roadHalf = 8.6;
+uniform float zr_braking = 0.0;
+uniform mat3 zr_chassis = mat3(1.0);
+uniform vec3 zr_chassis_offset = vec3(0.0);
 
 float grain_at(vec2 cell) {
 	vec3 p = fract(cell.xyx * vec3(.1031, .1030, .0973));
@@ -19,8 +39,40 @@ float waves(vec2 uv) {
 		mix(grain_at(p + vec2(0.0, 1.0)), grain_at(p + vec2(1.0)), t.x), t.y);
 }
 
+#include "res://city.gdshaderinc"
+#include "res://finish.gdshaderinc"
+#include "res://atlantic.gdshaderinc"
+
 void vertex() {
-	body = vec4(VERTEX,max(0.0,round(COLOR.a*255.0)-32.0)/63.0);
+	float kind = round(COLOR.a*255.0);
+	zr_body = vec4(VERTEX,max(0.0,kind-32.0)/63.0);
+	zr_route = vec3(UV,UV2.x);
+	zr_axis_x = MODEL_MATRIX[0].xyz;
+	zr_axis_y = MODEL_MATRIX[1].xyz;
+	zr_axis_z = MODEL_MATRIX[2].xyz;
+	if (kind >= 13.0 && kind <= 15.0) {
+		vec3 wheel = VERTEX.z < 0.0 ? zr_front_wheel : zr_rear_wheel;
+		float axle = wheel.z;
+		if (kind != 15.0) {
+			float phase = wheelSpin+sign(VERTEX.x)*wheelSpinSplit;
+			float co = cos(phase), si = sin(phase);
+			mat2 spin = mat2(vec2(co,si),vec2(-si,co));
+			VERTEX.yz = spin*(VERTEX.yz-vec2(wheel.y,axle))+vec2(wheel.y,axle);
+			NORMAL.yz = spin*NORMAL.yz;
+		}
+		if (axle < 0.0) {
+			vec2 pivot = vec2(sign(VERTEX.x)*wheel.x,axle);
+			float angle = VERTEX.x < 0.0 ? zr_steering.x : zr_steering.y;
+			float co = cos(angle), si = sin(angle);
+			mat2 steer = mat2(vec2(co,-si),vec2(si,co));
+			VERTEX.xz = steer*(VERTEX.xz-pivot)+pivot;
+			NORMAL.xz = steer*NORMAL.xz;
+		}
+	} else {
+		VERTEX = zr_chassis*VERTEX+zr_chassis_offset;
+		NORMAL = zr_chassis*NORMAL;
+	}
+	zr_height = VERTEX.y;
 	point_ws = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	normal_ws = MODEL_NORMAL_MATRIX * NORMAL;
 }
@@ -29,48 +81,27 @@ void fragment() {
 	vec3 delta = CAMERA_POSITION_WORLD - point_ws;
 	float dist = length(delta);
 	vec3 v = normalize(delta);
-	vec3 n = dot(v, normal_ws) > 0.0 ? normal_ws : -normal_ws;
-	vec3 sun = normalize(vec3(-.54, .83, .35));
-	float diffuse = max(0.0, dot(sun, n));
+	vec3 normal = normalize(normal_ws);
+	vec3 n = dot(v, normal)>0.0 ? normal : -normal;
+	vec3 lightDir = normalize(vec3(-.83,.52,.34));
+	float diffuse = max(0.0,dot(lightDir,n));
+	float sun = dayLight(point_ws,diffuse);
+	float kind = round(COLOR.a*255.0);
+	if (kind >= 32.0) { kind = 3.0; }
 	vec3 tint = COLOR.rgb;
-	int kind = int(round(COLOR.a * 255.0));
-	vec3 c = tint * (vec3(.68, .715, .81) + vec3(.47, .398, .28) * diffuse);
-	if (kind == 1) {
-		float grain = grain_at(floor(point_ws.xz * 60.0));
-		float wear = .027 * (waves(point_ws.xz * vec2(1.6, .095)) - .5)
-			+ .034 * (waves(point_ws.xz * .31) - .5);
-		c = tint + wear + (.093 * (grain - .5)) / (1.0 + dist * .075);
-		c += vec3(.12, .13, .14) * pow(max(0.0, 1.0 - abs(dot(n, v))), 6.0);
-	} else if (kind == 2) {
-		vec2 p = point_ws.xz * vec2(.45, 1.9);
-		float f = waves(p + TIME * .52) * .67 + waves(p * 1.8 - TIME * .42) * .33;
-		c = mix(vec3(.02, .50, .68), vec3(.14, .87, .84), f);
-		c += .33 * smoothstep(.67, .75, f);
-	} else if (kind == 3 || kind >= 32) {
-		vec3 r = reflect(-v, n);
-		float edge = pow(max(0.0, 1.0 - abs(dot(v, n))), 3.0);
-		c = tint * (.69 + .50 * diffuse + .13 * n.y) + .06 * vec3(.83, .87, 1.0) * max(0.0, r.y);
-		c += vec3(.12, .18, .23) * edge + vec3(.24, .25, .26) * pow(max(0.0, dot(r, sun)), 16.0);
-		c += .08 * smoothstep(.065, .08, r.y) * (1.0 - smoothstep(.08, .19, r.y));
-		if (tint.r > .95 && tint.b > .67) { c += .11; }
-		c *= .84 + .16 * smoothstep(.08, .52, mod(point_ws.y, 50.0));
-		if(body.w>.005){
-			// Local coordinates keep paint transfer and torn lacquer fixed to the dent.
-			vec2 uv=vec2(body.x+body.z*.91,body.y+.08*body.x);
-			float tear=waves(uv*vec2(5.,85.));
-			float scuff=waves(uv*vec2(14.,31.));
-			float patchiness=.55*tear+.45*scuff;
-			float scratch=smoothstep(.71,.84,tear)*smoothstep(.36,.67,scuff);
-			float worn=smoothstep(.56,.88,patchiness+.31*body.w)*body.w;
-			vec3 steel=vec3(.16,.18,.21)+vec3(.55,.58,.59)*(scratch+.26*diffuse);
-			c=mix(c*(1.-body.w*.27),steel,clamp(worn+.31*scratch*body.w*body.w,0.,1.));
-		}
-	} else if (kind == 4) {
-		c = tint;
-	} else if (kind == 5) {
-		c = tint * (1.0 + .13 * sin(TIME * 6.0 + point_ws.x * .5));
+	vec3 c = tint;
+	if (kind == 2.0) {
+		c = oceanColor(point_ws,v,TIME);
+	} else if (kind == 3.0 || (kind >= 13.0 && kind <= 20.0)) {
+		c = vehicleColor(kind,zr_body.xyz,point_ws,tint,n,v,sun,inTunnel(zr_road.x),zr_body.w,zr_height,mat3(zr_axis_x,zr_axis_y,zr_axis_z),zr_road);
+		if (kind == 18.0) { c=mix(c,vec3(1.0,.10,.035),zr_braking*.58*smoothstep(.16,.55,tint.r)); }
+		if (kind == 19.0) { c+=vec3(.29,.32,.39)*inTunnel(zr_road.x)*smoothstep(.45,.88,tint.b); }
+	} else if (kind == 0.0 || kind == 1.0 || (kind >= 21.0 && kind <= 31.0)) {
+		c = streetColor(kind,point_ws,tint,n,v,zr_route,sun,diffuse,dist);
+	} else if (kind == 5.0) {
+		c = tint*(1.0+.13*sin(TIME*6.0+point_ws.x*.5));
 	}
-	float fog = 1.0 - exp(-pow(dist / (kind == 2 ? 360.0 : 194.0), 1.7));
-	c = mix(c, vec3(.975, .84, .704), fog);
-	ALBEDO = OUTPUT_IS_SRGB ? c : pow(max(c, vec3(0.0)), vec3(2.2));
+	float fog = 1.0-exp(-pow(dist/(kind==2.0?650.0:340.0),1.6));
+	c = mix(c,vec3(.91,.855,.78),fog);
+	ALBEDO = OUTPUT_IS_SRGB ? c : pow(max(c,vec3(0.0)),vec3(2.2));
 }

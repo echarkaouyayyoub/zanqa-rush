@@ -28,7 +28,7 @@ async function serve(t, sim = Sim, grace = 45) {
   // Run each instance of the actual browser client with its own globals.
   function client() {
     const context = {
-      location: { protocol: 'http:' }, addEventListener: () => {},
+      location: { protocol: 'http:' }, Sim: {map:sim.map}, addEventListener: () => {},
       fetch: (path, init) => fetch(base + path, init),
       setInterval, setTimeout, clearInterval, clearTimeout, AbortController, TextDecoder, performance
     };
@@ -191,14 +191,19 @@ test('Inputs are validated, expire on silence and stop at a disconnected stream'
   const forged = { time: 1000, s: 9999999, x: 8, finish: 1, impactSeq: 42,
     dents: Array(12).fill(100), glass: [3, 3, 3, 3], origins: [0, 0, 0, 0],
     impact: { id: 42, kind: 'wall', power: 1, zone: 0, pane: 0, fracture: 3 },
-    grind: 1, yawKick: 2, stun: 9 };
+    grind: 1, yawKick: 2, stun: 9, heading: 3.14, steerAngle: 3, yawRate: 100 };
   assert.equal((await post('input', { token, ...forged, input: { ...input, ...forged } })).status, 204);
   await until(() => b.frame.state?.cars[0].v > 1);
   assert.deepEqual(accepted, input);
   assert.equal(b.frame.state.impactSeq, 0);
   assert.ok(b.frame.state.cars.every(car => car.impact === null && car.finish === null && damage(car) === pristine));
-  await until(() => b.frame.state.cars[0].v === 0);
+  // A released accelerator now coasts naturally; the server must erase
+  // stale controls promptly, rather than applying artificial emergency braking.
+  await until(() => !b.frame.state.cars[0].gas);
+  const released = b.frame.state.cars[0].v;
+  await until(() => b.frame.state.cars[0].v < released - .1);
   assert.equal(b.frame.state.cars[0].id, id);
+  assert.ok(Math.abs(b.frame.state.cars[0].heading) <= 1.05 && Math.abs(b.frame.state.cars[0].steerAngle) <= .48);
   assert.ok(b.frame.state.cars[0].s < 10);
   await reader.cancel();
   await until(() => b.frame.state.cars.length === 1 && b.frame.host === b.frame.id);
@@ -285,4 +290,44 @@ test('A parked player gets no invented time and cannot lock the rematch', async 
   assert.ok(b.frame.state.cars[0].finish > 0);
   await a.lan.start();
   await until(() => b.frame.state?.phase === 'race');
+});
+
+test('A client rejects an outdated or invalid heading/rack-angle state', async t => {
+  const { client } = await serve(t, {
+    ...Sim, create(players) {
+      const race = Sim.create(players);
+      delete race.cars[0].heading;
+      race.cars[1].steerAngle = 1.5;
+      return race;
+    }
+  });
+  const a = client(), b = client();
+  await a.lan.create('Pilote A'); await b.lan.join(a.frame.code, 'Pilote B');
+  await a.lan.start();
+  await until(() => a.errors.length && b.errors.length);
+  for (const c of [a, b]) {
+    assert.match(c.errors[0], /Versions incompatibles/);
+    assert.equal(c.frame.state, null);
+  }
+});
+
+test('Actual OSM map handshake, three selected models and invalid model rejection', async t => {
+  const geo={};
+  for (const file of ['eljadida-map','sim'])
+    runInNewContext(await readFile(new URL('../src/'+file+'.js',import.meta.url),'utf8'),geo);
+  const {client,post}=await serve(t,geo.Sim);
+  const mapId=geo.Sim.map.id;
+  assert.equal((await post('create',{name:'Lina',mapId:'wrong',model:'golf'})).status,400);
+  assert.equal((await post('create',{name:'Lina',mapId,model:'forged'})).status,400);
+  const [a,b,c]=[client(),client(),client()];
+  await a.lan.create('Lina',geo.Sim.colors[0],'golf');
+  await b.lan.join(a.frame.code,'Imane',geo.Sim.colors[1],'m3');
+  await c.lan.join(a.frame.code,'Yanis',geo.Sim.colors[2],'mustang');
+  await until(()=>a.frame.players.length===3);
+  assert.equal(a.frame.players.map(p=>p.model).join(','),'golf,m3,mustang');
+  assert.equal(a.frame.mapId,mapId);
+  await a.lan.start();
+  await until(()=>c.frame.state?.cars.length===3);
+  assert.equal(c.frame.state.cars.map(p=>p.model).join(','),'golf,m3,mustang');
+  assert.equal(c.errors.length,0);
 });

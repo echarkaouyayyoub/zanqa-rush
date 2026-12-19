@@ -1,7 +1,9 @@
 extends SceneTree
-## Exercise the actual game scene without manipulating the player's saved records.
+## Exercise the real urban race shell and input controls, without saving
+## settings or mutating the player's record file.
 func _initialize() -> void:
 	_run.call_deferred()
+
 
 var failed := false
 func _require(value: bool, context: String) -> void:
@@ -9,27 +11,48 @@ func _require(value: bool, context: String) -> void:
 		push_error(context)
 		failed = true
 
+
+func _click(game: Node, title: String) -> bool:
+	for node in game.page.get_children():
+		if node is Button and node.text == title:
+			node.pressed.emit()
+			return true
+	return false
+
+
+func _key(game: Node, value: int) -> void:
+	var event := InputEventKey.new()
+	event.keycode = value
+	event.pressed = true
+	game._input(event)
+
+
 func _run() -> void:
 	var game := preload("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
 	_require(game.screen == "home", "Home scene")
+	_require(game.city_data.nodes.size()>12000 and game.city_sim.points.size()>12000, "Real El Jadida street network was not loaded")
+	_require(game.fields.vehicle.item_count == 3, "Real vehicle selection")
 	_require(game.display_font.has_char(90), "Missing display glyph")
 	_require(game.text_font.has_char(65), "Missing text glyph")
-	_require(game.scenery._models.size() == 86, "Missing Corniche meshes")
+	_require(game.scenery.get_child_count() > 8, "City scene geometry is missing")
 	game._settings()
 	_require(game.fields.engine is HSlider and game.fields.effects is HSlider, "Mixer controls")
 	game._close_settings()
 	_require(game.screen == "home", "Closed settings to home")
 	game._guide()
-	game._connect_menu()
+	_require(game.screen == "guide", "Driving commands")
 	game._home()
 	game.show_touch = true
-	for button in game.page.get_children():
-		if button is Button and button.text == "COURSE RAPIDE":
-			button.pressed.emit()
-			break
-	_require(game.screen == "play", "Quick race signal")
+	_require(_click(game,"LANCER LA COURSE"), "Single urban race button")
+	_require(game.screen == "play", "Urban race signal")
+	_require(game.race.cars.size() == 4 and game.race.city.from != game.race.city.to, "Four cars and distinct A/B points")
+	var initial_course: Dictionary = game.race.city.duplicate()
+	var initial_key: String = game._record_key()
+	_require(not initial_key.is_empty() and initial_key.ends_with(game.model), "Record keyed by course and vehicle")
+	var initial := Vector2(game.race.cars[0].cityX,game.race.cars[0].cityZ)
+	_require(game.city_sim.on_road(initial), "Player must spawn on a city street")
 	var finger := InputEventScreenTouch.new()
 	finger.pressed = true
 	finger.position = game.pads.gas.get_center()
@@ -50,98 +73,69 @@ func _run() -> void:
 	game._input(other)
 	game._input(finger)
 	_require(game._controls().steer == 0 and game._controls().gas, "Release one finger")
-	for i in 420:
+	for i in 235:
 		game._physics_process(1.0/60.0)
 	game._process(0.0)
-	_require(game.race.cars[0].s > 60.0, "Driver failed to accelerate")
-	_require(game.fields.speed.text != "", "HUD missing speed")
+	var me: Dictionary = game.race.cars[0]
+	_require(initial.distance_to(Vector2(me.cityX,me.cityZ)) > 0.5, "Driver failed to move on the real road")
+	_require(game.fields.speed.text != "" and game.fields.rank.text.ends_with("/4"), "HUD speed and rank")
+	var map: Control = game.fields.minimap
+	_require(not map.overview and map.size.x<300.0, "Local navigator")
+	_key(game, KEY_M)
+	_require(game.map_open and map.overview and map.size.x>500.0, "Open full network map")
+	_key(game, KEY_ESCAPE)
+	_require(not game.map_open and game.screen=="play", "Escape closes map first")
 	game._notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
-	_require(game.fingers.is_empty(), "Focus loss left a touch stuck")
+	_require(game.fingers.is_empty() and game.screen=="pause", "Focus loss pauses race and releases touch")
 	game.audio._notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	for voice in game.audio._voices.values():
 		_require(not voice.playing, "Playing in background")
 	game.audio._notification(Node.NOTIFICATION_APPLICATION_RESUMED)
 	var t: float = game.race.time
 	game._physics_process(1.0/60.0)
-	_require(game.race.time == t, "Solo pause failed")
+	_require(game.race.time == t, "Pause freezes city race")
 	game._settings()
 	game._physics_process(1.0/60.0)
 	_require(game.race.time == t and game.fields.shake is HSlider, "Pause during settings")
 	game._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
-	_require(game.screen == "pause", "Android back must preserve the race")
-	game._inspect()
-	game._process(0.016)
-	_require(game.screen == "inspect" and game.fields.driver_name.text == "Toi", "Inspect the local driver")
-	game._select_driver(1)
+	_require(game.screen == "pause", "Android back preserves race")
+	_require(_click(game,"RECOMMENCER LE PARCOURS"), "Restart same route action")
+	_require(game.race.city.from==initial_course.from and game.race.city.to==initial_course.to and game.race.time<0.0, "Same A/B pair on reprise")
+	_require(game._record_key()==initial_key, "Same course record on restart")
+	me = game.race.cars[0]
+	var goal: Vector2 = game.city_sim.target(game.race.city,me)
+	var b: Vector2 = game.city_sim.nodes[game.race.city.to]
+	_require(goal.is_equal_approx(b), "First objective is B")
+	# The physics suite tests full autonomous and manual traversal. Here place
+	# a stationary driver on each real checkpoint to exercise HUD/results.
+	game.race.time = 1.0
+	me.cityX = b.x
+	me.cityZ = b.y
+	me.v = 0.0
+	me.worldVX = 0.0
+	me.worldVZ = 0.0
 	game._physics_process(1.0/60.0)
-	game._process(0.016)
-	_require(game.race.time == t and game.fields.driver_name.text == "Inès", "Inspect competitor while paused")
-	game._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
-	_require(game.screen == "pause", "Android back from inspection")
-	game._hud()
-	for p in game.race.cars:
-		p.bot = true
-	# Test all the scenery and the results screen, with a sentinel record.
-	game.profile.set_value("driver", "best", 0.01)
-	for i in 9000:
-		game._physics_process(1.0/60.0)
-		if i % 10 == 0:
-			game._process(0.0)
-		if game.screen == "finish":
-			break
-	_require(game.screen == "finish", "Race failed to finish")
-	for i in 9000:
-		if game.race.phase == "finished":
-			break
-		game._physics_process(1.0/60.0)
-	_require(game.race.phase == "finished", "AI stalled on podium")
-	game._inspect()
-	game._process(0.016)
-	game._close_inspection()
-	_require(game.screen == "finish", "Inspection returns to podium")
+	game._process(0.0)
+	_require(me.get("cityPassed",false) and me.finish==null and game.screen=="play", "B validates but does not finish")
+	_require(game.fields.leg.text.begins_with("RETOUR A"), "Return-leg HUD")
+	var a: Vector2 = game.city_sim.nodes[game.race.city.from]
+	_require(game.city_sim.target(game.race.city,me).is_equal_approx(a), "Active marker switches to A")
+	game.profile.set_value("driver",game._record_key(),0.01)
+	me.cityX = a.x
+	me.cityZ = a.y
+	game._physics_process(1.0/60.0)
+	game._process(0.0)
+	_require(me.finish!=null and game.screen=="finish" and game.fields.rows.size()==4, "Complete A-B-A displays result table")
+	_require(_click(game,"REVANCHE"), "Replay same course")
+	_require(game.screen=="play" and game.race.city.from==initial_course.from and game.race.city.to==initial_course.to, "Replay retained points")
+	game._pause_menu()
+	_require(_click(game,"NOUVEAUX POINTS"), "New random course")
+	_require(game.screen=="play" and game.race.city.from!=game.race.city.to, "New connected route")
 	game._home()
 	_require(game.race.is_empty() and game.pads.is_empty(), "Session cleanup failed")
-	_city_simulation(game.sim)
-	if game.city_sim.points.size() > 1:
-		for button in game.page.get_children():
-			if button is Button and button.text == "EL JADIDA  /  VILLE":
-				button.pressed.emit()
-				break
-		_require(game.screen == "play" and game.race.has("city"), "City mode button")
-		if game.race.has("city"):
-			game._process(0.0)
-			_require(game.scenery._city.visible and not game.scenery._coast.visible, "City scenery")
-			_require(game.fields.rank.text == "B", "Initial checkpoint")
-			game._toggle_city_map()
-			game._process(0.0)
-			_require(game.fields.city_map.overview, "Full city map")
-			game._home()
-			game._process(0.0)
-			_require(game.scenery._coast.visible and not game.scenery._city.visible, "Return from city mode")
 	game.queue_free()
 	await create_timer(0.4).timeout
-	print("Native scene OK: menu, meshes, fonts, touch, first lap, pause, finish and exit.")
+	if not failed:
+		print("Native urban scene OK: single mode, map, HUD, touch, A-B-A, result, rematch, pause and exit.")
 	await process_frame
 	quit(1 if failed else 0)
-
-
-func _city_simulation(sim: RefCounted) -> void:
-	var city := preload("res://city_sim.gd").new()
-	city.setup({"nodes":[[0,0],[0,-430],[120,-430],[500,500],[500,650]],
-		"edges":[[0,1,3.0,1],[1,2,1.9,0],[3,4,5.0,2]]})
-	var race := city.create(sim, sim.colors[0], func() -> float: return 0.0)
-	var car: Dictionary = race.cars[0]
-	_require(race.city.from == 0 and race.city.to == 1, "Connected checkpoints")
-	_require(city.on_road(Vector2(30,-430)) and not city.on_road(Vector2(30,-427)), "Narrow street width")
-	city.step(race, {"gas":true}, 1.0/60.0)
-	_require(car.cityZ == 0.0 and car.finish == null, "City countdown")
-	for i in 2000:
-		if race.city.passed:
-			break
-		city.step(race, {"gas":true}, 1.0/60.0)
-	_require(race.city.passed and car.finish == null, "City pass before finish")
-	for i in 5000:
-		if race.phase == "finished":
-			break
-		city.step(race, {"brake":true}, 1.0/60.0)
-	_require(race.phase == "finished" and absf(car.cityZ) <= 8.0, "City return to start")

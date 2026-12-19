@@ -78,3 +78,23 @@ function crushZone(x, y, z, zone) {
   const wear = width * (1.28 * load + .62 * fold * deck) * (.9 + .1 * Math.cos(26 * y + 7 * u));
   return [width * roll, width * rise, -end * width * load * depth, ramp(wear)];
 }
+
+// Same twelve panels as ZR-27; infer pressure from production-model dimensions.
+// The shell is intact above the belt and the wheel/whole-pane sets stay rigid.
+function modelCrushZone(x,y,z,k,model='zr27'){
+  if(model==='zr27')return crushZone(x,y,z,k);
+  const c=carSpec(model), w=c.width*.5;
+  if(y<.08||Math.abs(x)>w+.045||y>.98)return [0,0,0,0];
+  const clamp=t=>Math.max(0,Math.min(1,t)),section=k%3-1;
+  const strengthY=clamp((.98-y)/.23)*clamp((y-.08)/.12);
+  const region=t=>clamp(1-Math.abs(t-section)*.88);
+  if(k>=6){
+    const side=k<9?-1:1,outer=clamp((side*x-(w-.23))/.23);
+    const along=clamp((z-c.front)/c.length)*2-1;
+    const weight=outer*strengthY*region(along)*clamp(1-Math.abs(along)*.25);
+    return [-side*.19*weight,.027*weight*Math.sin(z*9),.03*section*weight,weight];
+  }
+  const side=k<3?-1:1,end=side<0?c.front:c.rear;
+  const depth=clamp(1-Math.abs(z-end)/.92),weight=depth*strengthY*region(x/w);
+  return [-section*.028*weight,.048*weight*Math.cos(x*7),-side*.39*weight,weight];
+}

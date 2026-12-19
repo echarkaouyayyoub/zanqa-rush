@@ -5,7 +5,7 @@ import {runInNewContext} from 'node:vm';
 
 function loadRenderer(){
   const ctx={};
-  for(const name of ['sim','mesh','car','bodywork','damage','medina','world','shaders','effects','renderer'])
+  for(const name of ['sim','mesh','car','bodywork','damage','medina','coast','world','light','atmosphere','finish','shaders','effects','renderer'])
     runInNewContext(readFileSync(new URL('../src/'+name+'.js',import.meta.url),'utf8'),ctx);
   return ctx;
 }

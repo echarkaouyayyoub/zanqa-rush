@@ -50,19 +50,21 @@ test('All twelve full dents keep the coupe triangles finite and facing out', () 
     let peak = 0;
     for (let i = 0; i < data.length; i += 30) {
       if (fixed.has(i / 30)) continue;
-      const points = [];
+      const points = [], original = [];
       for (let j = i; j < i + 30; j += 10) {
         const [x, y, z] = data.slice(j, j + 3);
         const [dx, dy, dz, wear] = crushZone(x, y, z, zone);
         assert.ok(wear >= 0 && wear <= 1);
         assert.ok(y + dy >= .06 && Math.abs(dy) <= .22);
         peak = Math.max(peak, Math.abs(zone < 6 ? dz : dx));
+        original.push([x,y,z]);
         points.push([x + dx, y + dy, z + dz]);
       }
       const [a, b, c] = points;
       const normal = cross(sub(b, a), sub(c, a));
       // Dot against the original normal, including the thin lamp and trim facets.
-      const area = normal.reduce((sum, x, j) => sum + x * data[i + 3 + j], 0);
+      const n0 = cross(sub(original[1],original[0]),sub(original[2],original[0]));
+      const area = normal.reduce((sum, x, j) => sum + x * n0[j], 0);
       assert.ok(Number.isFinite(area) && area > 0, 'zone ' + zone + ', triangle ' + i / 30);
     }
     assert.ok(zone < 6 ? peak > .45 && peak <= .57 : peak > .21 && peak <= .25);

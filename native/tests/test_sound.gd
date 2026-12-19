@@ -116,6 +116,23 @@ func _run() -> void:
 		_check(voices.glass0.playing, "Rematch reuses impact ids")
 		sound.stop_engine()
 		_check(not voices.glass0.playing, "Glass stops with the race")
+	# City panning, attenuation and Doppler are world-relative, never wrapped
+	# around the obsolete circuit or tied to a local lane coordinate.
+	sound.reset_race()
+	sound.set_levels(1.0,1.0)
+	me.merge({"cityX":0.0,"cityZ":0.0,"heading":0.0,"worldVX":0.0,"worldVZ":-20.0,"v":20.0,"impact":null},true)
+	other.merge({"cityX":10.0,"cityZ":-12.0,"worldVX":0.0,"worldVZ":0.0,"impact":null},true)
+	var world_offset := sound._offset(other,me,sim.length)
+	_check(world_offset.is_equal_approx(Vector2(10,12)), "City listener right and forward")
+	_check(sound._doppler(world_offset,other,me)>1.0, "City closing speed raises pitch")
+	me.heading = PI/2
+	_check(sound._offset(other,me,sim.length).is_equal_approx(Vector2(12,-10)), "City panning respects driver's heading")
+	sound.drive(cars,me,0.0,sim.length,false)
+	_check(voices.rival0.playing and sound._pan.rival0.pan>0.0 and not voices.kerb.playing and is_zero_approx(sound._tunnel.wet), "Only physical city sounds in the mix")
+	sound.reset_race()
+	other.cityX = 180.0
+	sound.drive(cars,me,0.0,sim.length,false)
+	_check(not voices.rival0.playing, "Far city rival is inaudible independent of track coordinates")
 	sound.queue_free()
 	await create_timer(0.4).timeout
 	_check(AudioServer.bus_count == initial, "Cleanup of private mixer buses")

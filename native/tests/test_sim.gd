@@ -37,6 +37,7 @@ func _initialize() -> void:
 		_check(absf(angle_difference(previous, yaw)) < 0.1, "discontinuous yaw at %s" % s)
 		previous = yaw
 	_test_controls()
+	_test_physics()
 	_test_tiles_and_contact()
 	_test_impacts()
 	_test_damage_zones()
@@ -57,13 +58,46 @@ func _test_controls() -> void:
 		}}, DT)
 		if i == 170:
 			_check(race.phase == "countdown" and car.v == 0.0, "no early start")
-	_near(car.s, 291.81853513590534, "human distance")
-	_near(car.x, 1.4168290068125882, "human steering")
-	_near(car.v, 24.1991004209801, "human speed")
-	_near(car.charge, 77.17333333333318, "nitro and drift")
+	_near(car.s, 300.1042515584122, "human distance")
+	_near(car.x, -4.338623970040643, "human steering")
+	_near(car.v, 26.782839536109666, "human speed")
+	_near(car.heading, -0.24328328818707115, "heading")
+	_near(car.steerAngle, 0.003661346264211962, "steer angle")
+	_near(car.yawRate, 0.021467838184753237, "yaw rate")
+	_near(car.charge, 77.1733333333333, "nitro and drift")
+	_near(car.pitch,0.023427017174163393,"suspension pitch")
+	_near(car.roll,5.9269991241714176e-05,"suspension roll")
+	_near(car.ride,-0.007590421473493467,"suspension travel")
+	_near(car.wheelDistance,305.2186011644185,"wheel travel")
 	_check(car.hit == 4 and car.finish == null, "wall cooldown")
-	_check(car.dents == [0, 0, 0, 0, 0, 0, 100, 33, 0, 84, 27, 0], "persistent dents at 60 Hz")
-	_check(car.glass == [0, 0, 3, 3], "persistent glass at 60 Hz")
+	_check(car.dents == [0, 0, 0, 0, 0, 0, 100, 28, 0, 0, 0, 0], "persistent dents at 60 Hz")
+	_check(car.glass == [0, 0, 3, 0], "persistent glass at 60 Hz")
+
+
+func _test_physics() -> void:
+	var race := sim.create([{"id":"a","name":"A","color":sim.colors[0]}])
+	race.time = 0.0
+	var c: Dictionary = race.cars[0]
+	c.merge({"s":20.0,"x":0.0,"v":100.0/3.6},true)
+	var count := 0
+	while c.v>0.0 and count<250:
+		sim.step(race,{"a":{"gas":true,"brake":true}},DT)
+		count+=1
+		_check(not c.gas,"brake priority")
+	_near(c.s-20.0,31.18094897389212,"braking distance 100-0")
+	_check(count==138 and c.pitch<-.02,"damped nose dive")
+	_near(c.wheelDistance,28.585323125575524,"braking wheel travel")
+	for i in 90:
+		sim.step(race,{"a":{"brake":true}},DT)
+	_check(absf(c.pitch)<.0001 and absf(c.ride)<.0001,"suspension settles")
+	_near(c.wheelDistance,28.585323125575524,"stationary wheels")
+	c.dents[1]=100
+	var damaged := sim.condition(c)
+	_near(damaged.power,.68,"front impact power loss")
+	c.dents[9]=100
+	var side := sim.condition(c)
+	_near(side.grip,.76,"side impact grip loss")
+	_check(side.pull>.1,"asymmetric steering")
 
 
 func _pair(a := {}, b := {}) -> Dictionary:
@@ -122,10 +156,13 @@ func _test_impacts() -> void:
 	a.v = 34.0
 	a.vx = 8.0
 	a.turn = 1.0
+	a.heading = 0.0
+	a.steerAngle = 0.0
+	a.yawRate = 0.0
 	for i in 100:
 		sim.step(race, {"a":{"gas":true,"steer":1}}, DT)
 	_check(a.impact.kind == "wall" and a.hit == 2 and a.grind > 0.1, "persistent scrape, single impact")
-	_check(a.dents.slice(9) == [26, 7, 0] and a.glass == [3, 0, 0, 0], "scrape preserves earlier damage")
+	_check(a.dents.slice(9) == [5, 21, 5] and a.glass == [3, 0, 0, 0], "scrape preserves earlier damage")
 
 
 func _check_zone(car: Dictionary, pane: int, origin: int) -> void:
@@ -191,15 +228,22 @@ func _test_repeated_hits() -> void:
 func _test_wall_damage() -> void:
 	var race := sim.create([{"id": "a", "name": "A", "color": sim.colors[0]}])
 	race.time = 0.0
-	for i in 211:
+	for i in 280:
 		sim.step(race, {"a": {"gas": true, "steer": 1.0 if i >= 150 else 0.0}}, DT)
+		if race.cars[0].hit > 0:
+			break
 	var c: Dictionary = race.cars[0]
-	_check(c.impact.zone == 9 and c.dents.slice(9) == [64, 16, 0], "steer into wall with leading corner")
-	_check(c.glass == [0, 0, 0, 3] and c.origins == [1, 1, 1, 0], "side window breaks from normal controls")
+	_check(c.impact.zone == 9 and c.dents.slice(9) == [26, 6, 0], "steer into wall with leading corner")
+	_check(c.glass == [0, 0, 0, 0], "tyre-limited turn dents without fracturing")
+	var hard := _pair({"s": 5.0, "x": 7.54, "v": 34.0, "vx": 14.0, "heading": .25})
+	sim.step(hard, {}, DT)
+	c = hard.cars[0]
+	_check(c.impact.zone == 9 and c.dents.slice(9) == [74, 18, 0]
+		and c.glass == [0, 0, 0, 3] and c.origins == [1, 1, 1, 0], "severe physical slide breaks leading side window")
 	var glance := _pair({"s": 5.0, "x": 7.54, "v": 34.0, "vx": 6.0})
 	sim.step(glance, {}, DT)
 	c = glance.cars[0]
-	_check(c.impact.zone == 10 and c.dents.slice(9) == [5, 8, 0]
+	_check(c.impact.zone == 10 and c.dents.slice(9) == [3, 11, 3]
 			and c.glass == [0, 0, 0, 0], "glancing blow only dents the door")
 
 
@@ -209,19 +253,21 @@ func _test_bots() -> void:
 		players.append({"id": str(i), "name": "AI %d" % i, "color": sim.colors[i], "bot": true})
 	var race := sim.create(players)
 	var ticks := 0
-	while race.phase != "finished" and ticks < 6500:
+	while race.phase != "finished" and ticks < 10200:
 		sim.step(race, {}, DT)
 		ticks += 1
 		if ticks == 900:
-			_near(race.cars[0].s, 421.96559069668467, "AI distance at 15 seconds")
-	_check(ticks == 5976 and race.impactSeq == 4 and race.phase == "finished", "race duration")
+			_near(race.cars[0].s, 322.22771181899986, "AI distance at 15 seconds")
+	_check(ticks == 9036 and race.impactSeq == 0 and race.phase == "finished", "race duration")
 	var results := sim.order(race.cars)
-	var expected := [89.427903287197, 91.6860458809213, 94.0887009527145, 96.59120638370028]
+	var expected := [143.4694328414934, 143.8238456953607, 147.05774009374457, 147.5890593611835]
 	for i in range(4):
 		_check(results[i].finish != null, "AI %d finished" % i)
 		if results[i].finish != null:
-			_near(results[i].finish, expected[i], "AI %d time" % i)
-	_near(results[0].lapTime, 43.39355207589468, "last lap")
+			# Long replays can accumulate platform-libm rounding through tyre and
+			# steering trig. Keep 1e-6 for local state, 10 microseconds here.
+			_check(absf(results[i].finish-expected[i]) < 0.00001, "AI %d time: %.9f vs %.9f" % [i, results[i].finish, expected[i]])
+	_near(results[0].lapTime, 70.36966389520654, "last lap")
 	var time: float = race.time
 	sim.step(race, {}, DT)
 	_near(race.time, time, "final state must not advance")

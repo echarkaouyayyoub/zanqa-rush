@@ -3,50 +3,51 @@ extends RefCounted
 ## by the same geometry generators as WebGL. Paint resources stay immutable.
 
 var _stock := {}
-var _fields: Array[PackedFloat32Array] = []
-var _windows: Array[PackedFloat32Array] = []
-var _anchors: Array
-var _panes: Array
+var _fields := {}
+var _windows := {}
+var _anchors: Dictionary
+var _panes: Dictionary
 var _slots := {}
-var _flame: PackedFloat32Array
+var _flames := {}
 var _make_model: Callable
 
 func setup(meta: Dictionary, make_model: Callable) -> bool:
 	_make_model = make_model
 	var data := FileAccess.get_file_as_bytes("res://generated/damage.zrb")
-	var bytes := data.decompress_dynamic(16777216, FileAccess.COMPRESSION_GZIP)
-	if bytes.size() < 4 or bytes.slice(0,4).get_string_from_ascii() != "ZRD1":
+	var bytes := data.decompress_dynamic(67108864, FileAccess.COMPRESSION_GZIP)
+	if bytes.size() < 4 or bytes.slice(0,4).get_string_from_ascii() != "ZRD2":
 		return false
 	var cursor := 4
-	for i in 48:
-		if cursor + 4 > bytes.size():
-			return false
-		var size := bytes.decode_u32(cursor)
-		cursor += 4
-		if size <= 0 or size % (20 if i < 12 else 120) or cursor + size > bytes.size():
-			return false
-		var stream := bytes.slice(cursor,cursor+size).to_float32_array()
-		if i < 12:
-			_fields.append(stream)
-		else:
-			_windows.append(stream)
-		cursor += size
-	_anchors = meta.anchors
-	_panes = meta.panes
-	return cursor == bytes.size()
+	for id: String in meta.rigModels:
+		_fields[id] = []
+		_windows[id] = []
+		for i in 48:
+			if cursor+4>bytes.size():
+				return false
+			var size := bytes.decode_u32(cursor)
+			cursor+=4
+			if size<=0 or size%(20 if i<12 else 120) or cursor+size>bytes.size():
+				return false
+			var stream := bytes.slice(cursor,cursor+size).to_float32_array()
+			(_fields[id] if i<12 else _windows[id]).append(stream)
+			cursor+=size
+	_anchors=meta.modelAnchors
+	_panes=meta.modelPanes
+	return cursor==bytes.size()
 
-func stock(index: int, data: PackedFloat32Array, exhaust: bool) -> void:
+func stock(index: int,data: PackedFloat32Array,exhaust: bool,model := "zr27") -> void:
 	if exhaust:
-		_flame = data
+		_flames[model]=data
 	else:
-		_stock[index] = data
+		_stock[index]=data
+
 
 func _limit(v: Vector3, low: float = 0.14) -> Vector3:
 	return v.clamp(Vector3(-0.30,-low,-0.57), Vector3(0.30,0.22,0.57))
 
-func _mounts(dents: Array) -> PackedVector3Array:
+func _mounts(dents: Array,model: String) -> PackedVector3Array:
 	var result := PackedVector3Array()
-	for samples: Array in _anchors:
+	for samples: Array in _anchors[model]:
 		var d := Vector3.ZERO
 		for k in 12:
 			if dents[k] == 0:
@@ -64,7 +65,7 @@ func _move(stream: PackedFloat32Array, at: int, d: Vector3) -> void:
 	stream[at+1] += d.y
 	stream[at+2] += d.z
 
-func _body(index: int, car: Dictionary) -> PackedFloat32Array:
+func _body(index: int, car: Dictionary, model: String) -> PackedFloat32Array:
 	var data: PackedFloat32Array = _stock[index].duplicate()
 	var offset := PackedVector3Array()
 	var wear := PackedFloat32Array()
@@ -76,7 +77,7 @@ func _body(index: int, car: Dictionary) -> PackedFloat32Array:
 		if car.dents[k] == 0:
 			continue
 		var amount: float = car.dents[k] / 100.0
-		var field := _fields[k]
+		var field: PackedFloat32Array = _fields[model][k]
 		for i in range(0,field.size(),5):
 			var vertex := int(field[i])
 			touched[vertex/3] = 1
@@ -102,11 +103,11 @@ func _body(index: int, car: Dictionary) -> PackedFloat32Array:
 		var stage: int = car.glass[pane]
 		if stage == 0:
 			continue
-		var region: Array = _panes[pane]
+		var region: Array = _panes[model][pane]
 		var rest := data.slice(int(region.back()+1)*30)
 		data.resize(int(region.front())*30)
 		data.append_array(rest)
-		data.append_array(_windows[pane*9+(stage-1)*3+car.origins[pane]])
+		data.append_array(_windows[model][pane*9+(stage-1)*3+car.origins[pane]])
 	return data
 
 func variant(car: Dictionary, index: int) -> Dictionary:
@@ -115,9 +116,12 @@ func variant(car: Dictionary, index: int) -> Dictionary:
 	var previous: Dictionary = _slots.get(car.slot,{})
 	if previous.get("index") == index and previous.dents == car.dents and previous.glass == car.glass and previous.origins == car.origins:
 		return previous
-	var mounts := _mounts(car.dents)
-	var data := _body(index,car)
-	var jets := _flame.duplicate()
+	var model: String = car.get("model","zr27")
+	if not _fields.has(model):
+		model="zr27"
+	var mounts := _mounts(car.dents,model)
+	var data := _body(index,car,model)
+	var jets: PackedFloat32Array = _flames[model].duplicate()
 	for i in range(0,jets.size(),10):
 		_move(jets,i,mounts[2 if jets[i] < 0 else 3])
 	var result := {

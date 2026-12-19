@@ -89,6 +89,8 @@ var _light: Batch
 var _surface: Batch
 var _sim: RefCounted
 var _glass_origins := PackedVector3Array()
+var _model_glass := {}
+var _model_specs := {}
 var _now := -INF
 var _view: Transform3D
 var _random := RandomNumberGenerator.new()
@@ -98,10 +100,16 @@ var _particles: Array[Particle] = []
 var _marks: Array[Mark] = []
 
 
-func setup(parent: Node3D, sim: RefCounted, glass_origins: Array) -> void:
+func setup(parent: Node3D,sim: RefCounted,glass_origins: Array,model_glass: Dictionary={},specs: Dictionary={}) -> void:
 	_sim = sim
 	for point: Array in glass_origins:
-		_glass_origins.append(Vector3(point[0], point[1], point[2]))
+		_glass_origins.append(Vector3(point[0],point[1],point[2]))
+	for id: String in model_glass:
+		var points := PackedVector3Array()
+		for point: Array in model_glass[id]:
+			points.append(Vector3(point[0],point[1],point[2]))
+		_model_glass[id]=points
+	_model_specs=specs
 	_surface = Batch.new(parent, preload("res://effects_surface.gdshader"), 1, MAX_MARKS + MAX_PARTICLES)
 	_light = Batch.new(parent, preload("res://effects_light.gdshader"), 2, MAX_PARTICLES + 64)
 
@@ -142,6 +150,13 @@ func _emit(kind: Kind, at: float, origin: Vector3, velocity: Vector3, life: floa
 	return p
 
 
+func _point(car: Dictionary) -> Dictionary:
+	if car.has("cityX"):
+		var yaw: float = car.get("heading",0.0)
+		return {"x":car.cityX,"y":0.0,"z":car.cityZ,"yaw":yaw,"fx":-sin(yaw),"fz":-cos(yaw),"slope":0.0}
+	return _sim.point(car.s,car.x)
+
+
 func _sparks(at: float, contact: Dictionary, speed: float, wall: float, power: float, grind := false) -> void:
 	var origin := Vector3(contact.x, contact.y + 0.44, contact.z)
 	var forward := Vector3(contact.fx, contact.slope, contact.fz)
@@ -170,9 +185,12 @@ func _glass(car: Dictionary, pose: Transform3D, hit: Dictionary, age: float) -> 
 	# car's travel for a late network frame, then let the chips move freely.
 	var pane: int = hit.pane
 	var index: int = pane * 3 + car.origins[pane]
-	var road: Dictionary = _sim.point(car.s, car.x)
+	var road: Dictionary = _point(car)
 	var forward := Vector3(road.fx, 0.0, road.fz)
-	var origin: Vector3 = pose * _glass_origins[index] - Vector3(road.fx, road.slope, road.fz) * (car.v * age)
+	var lateral := Vector3(-road.fz,0.0,road.fx)*float(car.get("vx",0.0))
+	var travel := Vector3(road.fx,road.slope,road.fz)*float(car.v)+lateral
+	var origins: PackedVector3Array = _model_glass.get(car.get("model","zr27"),_glass_origins)
+	var origin: Vector3 = pose * origins[index] - travel*age
 	var ground: float = road.y + 0.055 + (origin - pose.origin).dot(forward) * road.slope
 	var normal: Vector3 = pose.basis * [Vector3.FORWARD, Vector3.BACK, Vector3.LEFT, Vector3.RIGHT][pane]
 	var tangent := normal.cross(Vector3.UP)
@@ -183,7 +201,7 @@ func _glass(car: Dictionary, pose: Transform3D, hit: Dictionary, age: float) -> 
 	var count := roundi((30 if broken else hit.fracture * 3) * force)
 	for i in count:
 		var launch := normal * _random.randf_range(1.1, 7.2) + tangent * _random.randf_range(-5.0, 5.0)
-		var v: Vector3 = forward * (car.v * _random.randf_range(0.66, 0.98)) + launch * force
+		var v: Vector3 = forward * (car.v * _random.randf_range(0.66, 0.98)) + lateral + launch * force
 		v.y = _random.randf_range(0.9, 4.5) * force
 		var size := _random.randf_range(0.05, 0.145) * (1.0 if broken else 0.62)
 		var tint := Color("defaff") if i % 2 else Color("7eccee")
@@ -196,8 +214,8 @@ func _contacts(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 	var grind: float = car.get("grind", 0.0)
 	if grind > 0.0 and _now >= e.next_grind:
 		e.next_grind = _now + 0.035
-		var side := signf(car.x)
-		_sparks(_now, _sim.point(car.s, _sim.half * side), car.v, side, grind * 0.68, true)
+		var side := float(car.get("impact",{}).get("side",1.0)) if car.has("cityX") and car.get("impact")!=null else signf(car.x)
+		_sparks(_now, _point(car) if car.has("cityX") else _sim.point(car.s, _sim.half * side), car.v, side, grind * 0.68, true)
 	var hit = car.get("impact")
 	if hit == null or hit.at > _now:
 		return
@@ -206,7 +224,7 @@ func _contacts(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 		if not _seen.has(hit.id):
 			_seen[hit.id] = {"at": hit.at, "glass": 0}
 			var wall: float = hit.side if hit.kind == "wall" else 0.0
-			_sparks(hit.at, _sim.point(hit.s, hit.x), car.v, wall, hit.power)
+			_sparks(hit.at, _point(hit), car.v, wall, hit.power)
 		# One metal contact, but either or both cars can lose glass.
 		var slot := 1 << int(car.slot)
 		if hit.get("fracture", 0) > 0 and hit.get("pane", -1) >= 0 and not (_seen[hit.id].glass & slot):
@@ -220,12 +238,14 @@ func _contacts(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 
 
 func _tyres(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
-	if car.v <= 8.0 or not (car.drift or car.get("brake", false) or car.get("stun", 0.0) > 0.0):
+	var sideslip := absf(atan2(car.vx,maxf(2.0,car.v)))>.16 if car.has("cityX") else car.has("heading") and absf(car.heading-atan2(car.vx,maxf(2.0,car.v)))>.16
+	if car.v <= 8.0 or not (car.drift or car.get("brake", false) or car.get("stun", 0.0) > 0.0 or sideslip):
 		e.rear = Vector3.INF
 		return
-	# The two rear tyres are centred at X ±0.89, Z 1.32 on the baked ZR-27.
-	var rear := pose * Vector3(0.0, -0.008, 1.32)
-	var axle := pose.basis.x * 0.89
+	var spec: Dictionary = _model_specs.get(car.get("model","zr27"),{})
+	var rear := pose*Vector3(0.0,-.008,float(spec.get("wheelbase",2.64))*.5)
+	var axle := pose.basis.x*float(spec.get("trackR",1.76))*.5
+	var tread: float = spec.get("tread",.24)
 	var distance := e.rear.distance_to(rear)
 	if distance > 0.75:
 		if distance < 7.0:
@@ -238,25 +258,27 @@ func _tyres(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 				mark.at = _now
 				mark.center = (a + b) * 0.5
 				mark.along = (b - a) * 1.025
-				mark.across = mark.along.cross(Vector3.UP).normalized() * 0.24
+				mark.across = mark.along.cross(Vector3.UP).normalized()*tread
 				_marks.append(mark)
 		e.rear = rear
 		e.axle = axle
 	if _now >= e.next_tyre:
 		e.next_tyre = _now + 0.055
-		for side: float in [-1.0, 1.0]:
-			var v: Vector3 = -pose.basis.z * car.v * 0.49 + Vector3.UP * 1.05 + axle * side * _random.randf_range(0.6, 1.9)
-			_emit(Kind.SMOKE, _now, rear + axle * side + Vector3.UP * 0.2, v, 0.62, 1.72, Color(0.8, 0.84, 0.9, 0.41))
+		var road: Dictionary = _point(car)
+		var travel := Vector3(car.worldVX,0.0,car.worldVZ) if car.has("worldVX") else Vector3(road.fx*car.v-road.fz*car.vx,road.slope*car.v,road.fz*car.v+road.fx*car.vx)
+		for side: float in [-1.0,1.0]:
+			var v: Vector3 = travel*.49 + Vector3.UP*1.05 + axle*side*_random.randf_range(0.6,1.9)
+			_emit(Kind.SMOKE,_now,rear+axle*side+Vector3.UP*.2,v,.62,1.72,Color(.8,.84,.9,.41))
 
 
-func _engine(car: Dictionary, pose: Transform3D, e: Emitter, mounts: PackedVector3Array) -> void:
+func _engine(car: Dictionary, pose: Transform3D, e: Emitter, mounts: PackedVector3Array, ground: Transform3D) -> void:
 	var speed: float = car.v * 3.6
 	var gear := e.gear
 	while e.gear < Sound.GEARS.size() - 1 and speed >= Sound.GEARS[e.gear]:
 		e.gear += 1
 	while e.gear > 0 and speed < Sound.GEARS[e.gear - 1] - 10.0:
 		e.gear -= 1
-	var gas: bool = car.get("gas", false) and car.get("stun", 0.0) <= 0.0
+	var gas: bool = car.get("gas", false) and not car.get("brake",false) and car.get("stun", 0.0) <= 0.0
 	var lift: bool = e.gas and not gas and car.v > 22.0
 	if e.last != -INF and (lift or (e.gear > gear and (gas or car.boost))):
 		e.pop_until = _now + Sound.SHIFT_TIME
@@ -264,24 +286,39 @@ func _engine(car: Dictionary, pose: Transform3D, e: Emitter, mounts: PackedVecto
 	var pop := maxf(0.0, (e.pop_until - _now) / Sound.SHIFT_TIME)
 	var pulse := 0.8 + 0.2 * sin(79.0 * _now + car.slot * 1.8)
 	var b := pose.basis
+	var model: String = car.get("model","zr27")
+	var spec: Dictionary = _model_specs.get(model,{})
+	var head: Array = spec.get("head",[.72,.51,-2.2])
+	var tail: Array = spec.get("tail",[.645,.675,2.23])
+	var pipes: Array = spec.get("pipes",[[.562,.28,2.29],[.729,.28,2.29]])
+	var avg := Vector3.ZERO
+	for p: Array in pipes:
+		avg += Vector3(p[0],p[1],p[2])/pipes.size()
+	if model=="zr27":
+		avg=Vector3(.645,.28,2.31)
 	for i in 2:
 		var side := i * 2.0 - 1.0
 		var exhaust := mounts[2 + i] if not mounts.is_empty() else Vector3.ZERO
-		var pipe := pose * (Vector3(0.645 * side, 0.28, 2.31) + exhaust)
+		var pipe := pose * (Vector3(avg.x*side,avg.y,avg.z) + exhaust)
+		var station := fposmod(car.s,_sim.length)
+		if not car.has("cityX") and _sim.map.is_empty() and station>765.0 and station<942.0 and (not car.has("dents") or car.dents[2*i]<=65):
+			var white := Color(.85,.92,1,.55)
+			_light.quad(pose*Vector3(side*head[0],head[1],head[2]),b.x*.58,b.y*.36,white)
+			_light.quad(ground*Vector3(side*head[0],.024,head[2]-5.2),ground.basis.x*2.52,ground.basis.z*11.0,Color(.85,.92,1,.27))
 		if car.get("brake", false) and (not car.has("dents") or car.dents[3 + i * 2] <= 65):
 			var light := mounts[i] if not mounts.is_empty() else Vector3.ZERO
-			var lamp := pose * (Vector3(0.65 * side, 0.675, 2.23) + light)
+			var lamp := pose * (Vector3(tail[0]*side,tail[1],tail[2]) + light)
 			_light.quad(lamp, b.x * 0.99, b.y * 0.36, Color(1, 0.045, 0.025, 0.85))
 			_light.quad(lamp, b.x * 0.52, b.y * 0.08, Color(1, 0.59, 0.42))
-			_light.quad(lamp - b.y * (0.675 + light.y) + b.z * 0.08, b.x * 1.3, b.z * 1.85, Color(1, 0.04, 0.01, 0.29))
+			_light.quad(ground*Vector3(tail[0]*side+light.x,.024,tail[2]+.46+light.z), ground.basis.x * 1.3, ground.basis.z * 1.85, Color(1, 0.04, 0.01, 0.29))
 		if car.boost:
 			var blue := Color(0.05, 0.77, 1, 0.67 * pulse)
 			_light.quad(pipe + b.z * 0.61, b.x * 0.61, b.z * 2.1, blue)
-			_light.quad(pipe + b.z * 0.51 - b.y * (0.28 + exhaust.y), b.x * 1.66, b.z * 3.8, Color(0.07, 0.66, 1, 0.37))
+			_light.quad(ground*Vector3(avg.x*side+exhaust.x,.024,avg.z+.51+exhaust.z), ground.basis.x * 1.66, ground.basis.z * 3.8, Color(0.07, 0.66, 1, 0.37))
 			_light.quad(pipe, b.x * 0.69, b.y * 0.53, blue)
 		if gas or pop > 0.0:
-			for x: float in [-0.0835, 0.0835]:
-				var tip := pipe + b.x * x
+			for outlet: Array in pipes:
+				var tip := pose*(Vector3(outlet[0]*side,outlet[1],outlet[2])+exhaust)
 				var orange := Color(1, 0.29, 0.05, (0.25 + 0.65 * pop) * pulse)
 				_light.quad(tip, b.x * 0.17, b.y * 0.17, orange)
 				if pop > 0.0:
@@ -291,20 +328,21 @@ func _engine(car: Dictionary, pose: Transform3D, e: Emitter, mounts: PackedVecto
 		e.next_fume = _now + 0.11
 		var i := _random.randi_range(0, 1)
 		var offset := mounts[2 + i] if not mounts.is_empty() else Vector3.ZERO
-		var origin := pose * (Vector3(0.645 if i else -0.645, 0.28, 2.38) + offset)
+		var origin := pose * (Vector3(avg.x if i else -avg.x,avg.y,avg.z+.07) + offset)
 		_emit(Kind.SMOKE, _now, origin, b.z * 3.4 + Vector3.UP * 0.6, 0.33, 0.81, Color(0.73, 0.79, 0.88, 0.18))
 
 
-func racer(car: Dictionary, pose: Transform3D, mounts := PackedVector3Array()) -> void:
+func racer(car: Dictionary, pose: Transform3D, mounts := PackedVector3Array(), body_pose: Variant = null) -> void:
 	if car.finish != null or _now < 0.0:
 		return
 	var slot: int = car.slot
 	if not _emitters.has(slot) or _now - _emitters[slot].last > 0.3:
 		_emitters[slot] = Emitter.new()
 	var e := _emitters[slot]
-	_contacts(car, pose, e)
+	var body: Transform3D = pose if body_pose == null else body_pose
+	_contacts(car, body, e)
 	_tyres(car, pose, e)
-	_engine(car, pose, e, mounts)
+	_engine(car, body, e, mounts, pose)
 	e.last = _now
 
 

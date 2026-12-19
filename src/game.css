@@ -80,10 +80,6 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
 #message{top:14%;color:var(--cyan)}
 #keys{bottom:3.5%;color:#fafbff}
 #map{left:2.5%;bottom:3%;width:min(21vh,20vw);filter:drop-shadow(0 2px 3px #0009)}
-#mapToggle,#osmCredit{position:absolute;left:2.5%;z-index:2;background:var(--card);border-radius:6px}
-#mapToggle{top:16%;min-width:42px;min-height:42px;font-weight:bold}
-#osmCredit{top:calc(16% + 47px);padding:4px 6px;color:#d8e8ef;font:11px system-ui;pointer-events:auto}
-#map.overview{left:50%;top:50%;bottom:auto;width:min(78vh,86vw);max-width:none;transform:translate(-50%,-50%);border:1px solid #b3c6d088;border-radius:12px;z-index:1}
 #speedo{right:3.4%;bottom:6%;width:clamp(137px,14vw,280px);text-align:right;text-transform:uppercase;font-size:clamp(13px,1.18vw,21px)}
 #speed{font:4.6em/.98 Race}
 #gauge{background:#0a1429c9;margin:.6em 0;height:.72em;transform:skew(-20deg);border-radius:2px;overflow:hidden}
@@ -170,3 +166,41 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
   #drivers{bottom:1.5%}
   #condition,#inspection #closeInspect{top:2%}
 }
+
+#garage {padding:12px 16px 13px;border-radius:14px;background:#081426e6;border:1px solid #f0f8ff22}
+#carModel {display:block;width:100%;margin:5px auto 14px;padding:9px 12px;border:1px solid #9cb8d45c;border-radius:8px;background:#14243b;color:#f3f8ff;font:600 clamp(12px,1.1vw,17px) 'Space Grotesk',sans-serif;cursor:pointer}
+#carModel:focus-visible {outline:2px solid var(--pop)}
+#mapCredit {position:absolute;right:2%;bottom:1.6%;font-size:clamp(8px,.8vw,13px);color:#e6edf5;text-decoration:none;text-shadow:0 1px 4px #000}
+#mapCredit:hover {text-decoration:underline}
+@media(max-height:480px) and (orientation:landscape){#garage{padding:7px 10px}#carModel{padding:5px 8px;margin:2px auto 8px}}
+@media(orientation:portrait){#mapCredit{bottom:1%;left:0;right:0;text-align:center}}
+
+#hudMapCredit{position:absolute;left:2.5%;bottom:1.1%;font-size:clamp(7px,.8vw,11px);color:white;background:#081426bc;padding:1px 3px;border-radius:2px}
+@media(pointer:coarse){#hudMapCredit{bottom:23.5%}}
+@media(orientation:portrait){#hudMapCredit{bottom:16.3%}}
+
+/* A single modern race screen, with a glanceable navigation HUD. */
+:root{--card:rgba(8,22,35,.91);--pop:#d9ff4c;--cyan:#70e6de}
+.intro{font:clamp(12px,1.25vw,19px)/1.5 system-ui;color:#d7e3e9;max-width:33ch;margin:1em 0 0}
+.trackInfo{color:var(--cyan);font-weight:700}
+#garage{background:linear-gradient(145deg,#122639f5,#0c1a29f5);border:1px solid #aac2d141;padding:18px 22px 19px;box-shadow:0 15px 38px #07101a66}
+#carModel{font-family:Sans,Arial,sans-serif;border-color:#7e99a751;background:#1c3545}
+#pace{border:1px solid #9ac4cf32;box-shadow:0 6px 18px #09132030}
+#navigation{position:absolute;top:4%;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:12px;padding:10px 18px;border:1px solid #b7d7df38;background:var(--card);border-radius:12px;min-width:180px;box-shadow:0 6px 18px #09132030}
+#bearing{font:bold 38px/1 system-ui;color:var(--pop);width:36px;text-align:center;transform-origin:center;}
+#navigation b{font:26px/1 Race,sans-serif;display:inline-block;margin:2px 7px 0 0}
+#targetCaption{font:11px/1 system-ui;color:#9db1bf}
+#mapPanel{position:absolute;left:2.5%;bottom:3.5%;width:clamp(155px,23vh,270px);background:#102333;border:1px solid #a5c5cf48;border-radius:12px;overflow:hidden;box-shadow:0 10px 26px #070e1a66;pointer-events:auto}
+#mapPanel #map{position:static;width:100%;height:auto;aspect-ratio:1;display:block;filter:none}
+.mapbar{display:flex;align-items:center;justify-content:space-between;gap:5px;padding:8px 9px;background:#0b1c2b;font-size:9px;color:#b7c7d2;letter-spacing:.05em}
+#mapToggle{font:11px Sans,Arial,sans-serif;background:#2a4254;color:white;border-radius:5px;padding:7px 9px;white-space:nowrap}
+#mapPanel.overview{z-index:3;width:min(72vh,83vw);left:50%;bottom:50%;transform:translate(-50%,50%);border:1px solid #78b4c8;box-shadow:0 0 0 100vmax #081323c2,0 20px 80px #0008}
+#mapPanel.overview .mapbar{padding:12px 14px;font-size:13px}
+#hudMapCredit{bottom:1%;font:10px system-ui;left:2.5%}
+#speedo{background:linear-gradient(155deg,#0c1c2aeb,#071421ed);padding:12px 16px;border:1px solid #8ba9bc36;border-radius:14px;width:clamp(142px,15vw,235px);bottom:3.5%;right:2.5%}
+#speed{font-size:4em}
+#keys{bottom:4%;font-size:11px;color:#d9e4e9}
+#message{top:17%;font-size:clamp(11px,1.1vw,16px)}
+@media(pointer:coarse),(max-width:740px){#mapPanel,#speedo{bottom:25%}#mapPanel{width:clamp(90px,18vh,145px)}#speedo{width:115px;padding:7px 9px}#hudMapCredit{bottom:23%}#mapPanel.overview{bottom:50%;width:min(72vh,83vw)}#navigation{padding:6px 10px;gap:6px;min-width:115px}#bearing{font-size:27px;width:25px}#navigation b{font-size:21px}#targetCaption{display:none}}
+@media(orientation:portrait){.intro{position:absolute;left:7%;top:35%;margin:4px 0;width:85%;font-size:13px}.trackInfo{top:32%}#garage{bottom:23%;padding:12px 16px}#mapPanel,#speedo{bottom:18%}#hudMapCredit{bottom:16.5%}#mapPanel.overview{bottom:50%;width:88vw}#navigation{top:13%;left:50%;min-width:145px}#message{top:24%}}
+@media(max-height:480px) and (orientation:landscape){.intro{font-size:11px;margin:.5em 0}#garage{padding:7px 10px}#navigation{top:4%;padding:5px 8px}#navigation b{font-size:20px}#bearing{font-size:25px}#targetCaption{display:none}#message{top:23%}#mapPanel{width:24vh}}

@@ -83,6 +83,15 @@ func _wait_for(condition: Callable, message: String) -> bool:
 
 func _run() -> void:
 	var sim := ShortRace.new()
+	var models := ["golf","m3","mustang","zr27"]
+	var fleet := []
+	for i in models.size():
+		fleet.append({"id":str(i),"name":models[i],"model":models[i],"color":sim.colors[i]})
+	var packed := TestLan._pack_state(sim.create(fleet))
+	if not TestLan._unpack_state(packed) or packed.cars.map(func(c: Dictionary) -> String: return c.model) != models:
+		push_error("Model ID lost in native wire format")
+		quit(1)
+		return
 	for i in range(4):
 		var node := TestLan.new()
 		peers.append(node)
@@ -135,6 +144,13 @@ func _run() -> void:
 		invalid.cars[0][TestLan.CAR_FIELDS.find(key)][0] = 101
 		if TestLan._unpack_state(invalid):
 			push_error("Invalid damage field accepted: " + key)
+			quit(1)
+			return
+	for pose in [PackedFloat32Array([NAN, 0, 0, 0, 0, 0]), PackedFloat32Array([0, .5, 0, 0, 0, 0]), PackedFloat32Array([0, 0, 0, -1, 0, 0]), PackedFloat32Array([0, 0, 0, 0, NAN, 0]), PackedFloat32Array([0, 0, 0, 0, 1.2, 0]), PackedFloat32Array([0, 0, 0, 0, 0, .6]), PackedFloat32Array([0, 0, 0, 0])]:
+		var invalid: Dictionary = delayed.state.duplicate(true)
+		invalid.cars[0][TestLan.CAR_FIELDS.find("pose")] = pose
+		if TestLan._unpack_state(invalid):
+			push_error("Invalid suspension field accepted")
 			quit(1)
 			return
 	var dropped: Dictionary = delayed.state.duplicate(true)
@@ -206,7 +222,7 @@ func _run() -> void:
 				quit(1)
 				return
 	peers[3].join_room("127.0.0.1", "Ancien", sim.colors[3])
-	peers[3]._hello.version = 2 # Previous version sent only the last impact.
+	peers[3]._hello.version = 5 # Previous version lacked vehicle model and map identity.
 	if not await _wait_for(func() -> bool: return not errors.is_empty(), "Old client was not rejected"):
 		return
 	if errors.size() != 1 or not errors[0].contains("même version") or latest[0].players.size() != 3:

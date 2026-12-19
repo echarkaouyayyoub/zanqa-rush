@@ -320,8 +320,15 @@ func _gear_for(speed: float, current: int) -> int:
 	return current
 
 
-# x is across the road, y is the shortest signed distance along the circuit.
+# In the city, x is listener-right and y is listener-forward; legacy tracks
+# retain their circuit-relative stereo coordinates.
+func _listener_space(world: Vector2, heading: float) -> Vector2:
+	return Vector2(world.dot(Vector2(cos(heading),-sin(heading))),world.dot(Vector2(-sin(heading),-cos(heading))))
+
+
 func _offset(source: Dictionary, me: Dictionary, length: float) -> Vector2:
+	if source.has("cityX") and me.has("cityX"):
+		return _listener_space(Vector2(source.cityX-me.cityX,source.cityZ-me.cityZ),me.heading)
 	return Vector2(source.x - me.x, wrapf(source.s - me.s, -0.5 * length, 0.5 * length))
 
 
@@ -331,6 +338,9 @@ func _pan_for(offset: Vector2) -> float:
 
 func _doppler(offset: Vector2, source: Dictionary, me: Dictionary) -> float:
 	var relative := Vector2(me.get("vx", 0.0) - source.get("vx", 0.0), me.v - source.v)
+	if source.has("cityX") and me.has("cityX"):
+		var world := Vector2(me.get("worldVX",0.0)-source.get("worldVX",0.0),me.get("worldVZ",0.0)-source.get("worldVZ",0.0))
+		relative = _listener_space(world,me.heading)
 	var closing := offset.dot(relative) / maxf(3.5, offset.length())
 	return clampf(343.0 / (343.0 - closing), 0.85, 1.17)
 
@@ -397,7 +407,7 @@ func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> voi
 	var level := 0.20 + power * 0.60
 	var pitch := 1.20 - power * 0.36 + (int(hit.id) % 5 - 2) * 0.022
 	if not local:
-		var offset := _offset(hit, me, length)
+		var offset := _offset(car if me.has("cityX") and not hit.has("cityX") else hit, me, length)
 		level *= 0.72 * _falloff(offset.length())
 		if level < 0.012:
 			return
@@ -415,7 +425,17 @@ func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> voi
 
 func _slip(car: Dictionary) -> float:
 	var skid := maxf(float(car.drift), minf(1.0, absf(car.get("yawKick", 0.0)) * 3.0))
+	if car.has("cityX"):
+		skid = maxf(skid,minf(1.0,absf(car.get("vx",0.0))/maxf(2.0,car.v)*2.2))
 	return maxf(skid, 0.52 if car.get("brake", false) else 0.0) * smoothstep(1.5, 18.0, car.v)
+
+
+func _engine_ratio(car: Dictionary) -> float:
+	# Procedural loop, model-specific firing cadence; no original car recordings.
+	match car.get("model","zr27"):
+		"m3": return 1.5
+		"mustang": return 2.0
+	return 1.0
 
 
 func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2) -> void:
@@ -430,12 +450,12 @@ func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2) -> voi
 	var gain := _falloff(offset.length()) * (1.0 - _duck)
 	var doppler := _doppler(offset, car, me)
 	var pitch: float = (0.32 + 1.69 * rev + 0.12 * load_factor) * (0.91 + car.slot * 0.06)
-	_mix(key, pitch * doppler, gain * (0.065 + 0.07 * rev + 0.085 * load_factor))
+	_mix(key, pitch * doppler * _engine_ratio(car), gain * (0.065 + 0.07 * rev + 0.085 * load_factor))
 	_mix(key + "_tyre", doppler * (0.81 + speed * 0.0012), gain * 0.17 * _slip(car))
 	_mix(key + "_scrape", doppler * (0.70 + speed * 0.002), gain * 0.24 * car.get("grind", 0.0))
 
 
-func drive(cars: Array, me: Dictionary, race_time: float, length: float) -> void:
+func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy := true) -> void:
 	if race_time < _last_time:
 		return
 	_last_time = race_time
@@ -452,8 +472,8 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float) -> void
 	if _muted or _paused or _unfocused:
 		return
 
-	var s := fposmod(me.s, length)
-	var gallery := 0.0 if me.has("cityX") else smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s))
+	var s := fposmod(me.s, maxf(length,1.0)) if legacy else 0.0
+	var gallery := smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s)) if legacy else 0.0
 	_tunnel.wet = lerpf(_tunnel.wet, 0.40 * gallery, _blend)
 	var speed := clampf(me.v * 3.6, 0.0, 260.0)
 	var gas: bool = me.get("gas", false) or me.boost
@@ -478,17 +498,21 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float) -> void
 		load_factor = 0.07
 	var pitch := 0.31 + 1.69 * rev + 0.14 * load_factor + 1.1 * _blip + (0.12 if me.drift else 0.0)
 	var body := 1.0 - _duck
-	_mix("engine", pitch, body * (0.105 + 0.085 * rev + 0.13 * load_factor))
-	_mix("intake", pitch, body * (0.035 + 0.16 * load_factor) * (0.55 + 0.71 * rev))
+	_mix("engine", pitch * _engine_ratio(me), body * (0.105 + 0.085 * rev + 0.13 * load_factor))
+	_mix("intake", pitch * sqrt(_engine_ratio(me)), body * (0.035 + 0.16 * load_factor) * (0.55 + 0.71 * rev))
 	var roll := speed / 250.0
 	_mix("wind", 0.73 + 0.54 * roll, body * (0.24 * pow(roll, 1.6) + (0.07 if me.boost else 0.0)))
 	_mix("road", 0.51 + 0.98 * roll, body * 0.22 * sqrt(roll))
 	_mix("turbo", 0.73 + 0.55 * roll, 0.18 if me.boost else 0.0)
 	_mix("tyre", (0.86 if me.drift else 0.68) + 0.39 * roll, 0.28 * _slip(me))
-	_pan.edge.pan = lerpf(_pan.edge.pan, 0.61 * signf(me.x), _blend)
-	var kerb := smoothstep(6.88, 7.48, absf(me.x)) * smoothstep(2.0, 15.0, me.v)
+	var side := signf(me.x)
+	if not legacy:
+		var hit: Variant = me.get("impact")
+		side = float(hit.side) if hit != null and race_time-hit.at < 0.4 else 0.0
+	_pan.edge.pan = lerpf(_pan.edge.pan,0.61*side,_blend)
+	var kerb := smoothstep(6.88,7.48,absf(me.x))*smoothstep(2.0,15.0,me.v) if legacy else 0.0
 	# Twelve bumps per PCM loop, one bump per red/white slab in the scenery.
-	_mix("kerb", maxf(0.30, me.v * 640.0 / (12.0 * length)), 0.28 * kerb)
+	_mix("kerb", maxf(0.30, me.v * 640.0 / (12.0 * maxf(length,1.0))), 0.28 * kerb)
 	_mix("scrape", 0.68 + 0.58 * roll, 0.38 * me.get("grind", 0.0))
 
 	var audible := 0

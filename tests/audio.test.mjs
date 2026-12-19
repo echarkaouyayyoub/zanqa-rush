@@ -136,3 +136,16 @@ test('New cracking bypasses metal cooldown, stays bounded per car and respects i
   rival.s=2;frame(1.9);
   assert.equal(glass().length,3);
 });
+
+test('City audio attenuates actual world distance and pans by listener heading independently of legacy s/x',()=>{
+  const {me,rival,sources,pans,frame}=apparatus();
+  Object.assign(me,{cityX:600,cityZ:-200,heading:0,worldVX:0,worldVZ:-30});
+  Object.assign(rival,{cityX:610,cityZ:-204,heading:0,worldVX:0,worldVZ:-32});
+  frame(0);
+  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,2);
+  assert.ok(pans.at(-2).value>.6);
+  me.heading=Math.PI;frame(.1);
+  assert.ok(pans.at(-2).value<-.6);
+  rival.cityX=700;frame(.2);
+  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,1);
+});

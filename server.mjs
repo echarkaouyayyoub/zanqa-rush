@@ -109,12 +109,14 @@ export function createLanServer(sim, finishGrace = 45) {
   const ips = addresses();
   const rooms = new Map(), sessions = new Map(), activity = new Map();
   const colors = [...new Set(sim.colors)];
+  const mapId=sim.map?.id??'legacy';
+  const allowedModels=['golf','m3','mustang','zr27'];
   if (colors.length < MAX_PEERS) throw new Error('Il faut quatre couleurs de voiture.');
   let timer;
 
   function broadcast(room) {
     const { code, state, seats } = room;
-    const frame = { code, host: seats[0].player.id, players: playerList(room), state };
+    const frame = { code, mapId, host: seats[0].player.id, players: playerList(room), state };
     for (const seat of seats) {
       // Do not accumulate stale frames when a phone or its network is slow.
       if (seat.res.destroyed || seat.res.writableNeedDrain) continue;
@@ -146,6 +148,8 @@ export function createLanServer(sim, finishGrace = 45) {
     expect(typeof data.name === 'string');
     const name = data.name.trim().normalize('NFC').replace(/\s+/gu, ' ');
     expect(/^[\p{L}\p{M}\p{N}_. -]{1,20}$/u.test(name), 'Pseudo invalide (1 à 20 caractères).');
+    if (mapId!=='legacy') expect(data.mapId===mapId,'Carte incompatible. Recharge le jeu depuis cet hôte.');
+    expect(data.model===undefined||allowedModels.includes(data.model),'Modèle de voiture invalide.');
     let room;
     if (action === 'create') {
       if (rooms.size >= MAX_ROOMS) reject(503, 'Serveur complet.');
@@ -164,7 +168,7 @@ export function createLanServer(sim, finishGrace = 45) {
     const free = colors.filter(c => !room.seats.some(s => s.player.color === c));
     const player = {
       id: randomBytes(8).toString('hex'), name,
-      color: free.includes(data.color) ? data.color : free[0]
+      color: free.includes(data.color) ? data.color : free[0], model: data.model??"zr27"
     };
     // Phones only need the address they already used to reach this host.
     const advertised = socket.localAddress.startsWith('127.') ? ips : [socket.localAddress];
@@ -296,6 +300,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     console.error('Port invalide. Exemple : node server.mjs 8080');
     process.exit(1);
   }
+  await import('./src/eljadida-map.js');
   await import('./src/sim.js');
   const server = createLanServer(globalThis.Sim);
   server.on('error', error => {

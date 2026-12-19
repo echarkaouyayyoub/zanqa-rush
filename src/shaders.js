@@ -6,39 +6,6 @@ void main(){
   ndc=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
   gl_Position=vec4(ndc,1.,1.);
 }`;
-const noiseGL=`
-float hash(vec2 v){
-  vec3 p=fract(vec3(v.xyx)*vec3(.1031,.1030,.0973));
-  p+=dot(p,p.yzx+33.33);
-  return fract((p.x+p.y)*p.z);
-}
-float noise(vec2 v){
-  vec2 p=floor(v),t=fract(v);t=t*t*(3.-2.*t);
-  return mix(mix(hash(p),hash(p+vec2(1,0)),t.x),
-             mix(hash(p+vec2(0,1)),hash(p+vec2(1)),t.x),t.y);
-}
-`;
-const skyFrag=`#version 300 es
-precision highp float;
-uniform mat3 view;
-uniform vec2 lens;
-uniform float time;
-uniform float shift;
-in vec2 ndc;
-out vec4 color;
-${noiseGL}
-void main(){
-  vec3 ray=normalize(view*vec3((ndc-vec2(shift,0))/lens,1.));
-  float h=max(0.,ray.y);
-  vec3 sky=mix(vec3(1.,.835,.662),vec3(.38,.795,.895),smoothstep(0.,.24,h));
-  sky=mix(sky,vec3(.05,.36,.74),smoothstep(.12,.74,h));
-  vec2 uv=(ray.xz)/(h+.02)*vec2(.78,1.95)+vec2(time*.012,0.);
-  float clouds=noise(uv)*.6+.27*noise(uv*2.3)+.13*noise(uv*5.);
-  sky=mix(sky,vec3(1.,.963,.887),smoothstep(.565,.7,clouds)*.87*smoothstep(.025,.16,h));
-  float glow=max(0.,dot(ray,normalize(vec3(-.62,.23,.75))));
-  sky+=vec3(.5,.32,.12)*pow(glow,18.)+vec3(.55,.55,.48)*smoothstep(.9986,.9989,glow);
-  color=vec4(sky,1.);
-}`;
 const sceneVert=`#version 300 es
 precision highp float;
 layout(location=0) in vec3 pos;
@@ -51,11 +18,43 @@ uniform vec2 lens;
 uniform float shift;
 uniform mat3 rot;
 uniform vec3 origin;
+uniform float wheelSpin;
+uniform vec2 steering;
+uniform float wheelSpinSplit;
+uniform vec3 frontWheel,rearWheel;
+uniform mat3 chassis;
+uniform vec3 chassisOffset;
+out vec3 route;
+out float height;
 out vec3 P,N,C;
 out vec4 body;
 flat out float K;
 void main(){
-  P=rot*pos+origin; N=rot*norm; C=tint; K=kind>=32.?3.:kind;
+  vec3 p=pos, normal=norm;
+  if(kind>=13.&&kind<=15.){
+    vec3 wheel=pos.z<0.?frontWheel:rearWheel;
+    float axle=wheel.z;
+    if(kind!=15.){
+      float phase=wheelSpin+sign(pos.x)*wheelSpinSplit;
+      float co=cos(phase),si=sin(phase);
+      mat2 spin=mat2(co,si,-si,co);
+      p.yz=spin*(pos.yz-vec2(wheel.y,axle))+vec2(wheel.y,axle);
+      normal.yz=spin*norm.yz;
+    }
+    if(axle<0.){
+      vec2 pivot=vec2(sign(pos.x)*wheel.x,axle);
+      float angle=pos.x<0.?steering.x:steering.y;
+      float co=cos(angle),si=sin(angle);
+      mat2 steer=mat2(co,-si,si,co);
+      p.xz=steer*(p.xz-pivot)+pivot;
+      normal.xz=steer*normal.xz;
+    }
+  }else{
+    p=chassis*p+chassisOffset;
+    normal=chassis*normal;
+  }
+  height=p.y; route=norm;
+  P=rot*p+origin; N=rot*normal; C=tint; K=kind>=32.?3.:kind;
   body=vec4(pos,max(0.,kind-32.)/63.);
   vec3 q=(P-eye)*view;
   gl_Position=vec4(q.xy*lens+vec2(shift*q.z,0.),q.z*1.0003-.20,q.z);
@@ -64,15 +63,39 @@ const sceneFrag=`#version 300 es
 precision highp float;
 in vec3 P,N,C;
 in vec4 body;
+in vec3 route;
+in float height;
 flat in float K;
 uniform vec3 eye;
 uniform float time;
+uniform mat3 rot;
+uniform vec2 road;
+uniform vec2 shadowDir;
+uniform vec3 frontWheel,rearWheel,vehicleBounds,sunProjection;
+uniform float isRealMap,roadHalf,cityMode;
+uniform float braking;
+uniform sampler2D sunMap,surfaceMap;
 out vec4 color;
 ${noiseGL}
+${cityGL}
+${oceanGL}
+${finishGL}
+float roundedBox(vec2 p,vec2 b,float r){
+  vec2 q=abs(p)-b+r;
+  return length(max(q,vec2(0.)))+min(max(q.x,q.y),0.)-r;
+}
 void main(){
+  if(K==7.){
+    vec2 p=body.xz-vec2(0.,vehicleBounds.z);
+    float contact=1.-smoothstep(-.1,.26,roundedBox(p,vehicleBounds.xy,.42));
+    float castShadow=1.-smoothstep(-.13,.56,roundedBox(p-shadowDir*.77,vehicleBounds.xy+vec2(.10,.08),.48));
+    float sky=dayLight(P,1.)*(1.-inTunnel(road.x));
+    color=vec4(C,clamp(mix(.51,.63,cityMode)*contact+.28*sky*castShadow,0.,.74));
+    return;
+  }
   // Transient geometry carries (u, v, opacity) in the normal attribute.
   // Rubber, smoke and debris use alpha blending. Halos and streaks add light.
-  if(K>=8.) {
+  if(K>=8. && K<13.) {
     vec2 uv=N.xy;
     float a=N.z;
     vec3 c=C;
@@ -97,44 +120,25 @@ void main(){
   vec3 delta=eye-P;
   float d=length(delta);
   vec3 v=normalize(delta);
-  vec3 n=dot(v,N)>0.?N:-N;
-  vec3 light=normalize(vec3(-.54,.83,.35));
+  bool track=K==1.||(K>=25.&&K<=28.);
+  vec3 normal=track?normalize(cross(dFdx(P),dFdy(P))):normalize(N);
+  vec3 n=dot(v,normal)>0.?normal:-normal;
+  vec3 light=normalize(vec3(-.83,.52,.34));
   float diffuse=max(0.,dot(light,n));
-  vec3 c=C*(vec3(.68,.715,.81)+vec3(.47,.398,.28)*diffuse);
-  if(K==1.){ // tarmac
-    float grain=hash(floor(P.xz*60.));
-    float wear=.027*(noise(P.xz*vec2(1.6,.095))-.5)+.034*(noise(P.xz*.31)-.5);
-    c=C+wear+(.093*(grain-.5))/(1.+d*.075);
-    c+=vec3(.12,.13,.14)*pow(1.-abs(dot(n,v)),6.);
-  } else if(K==2.){ // Atlantic
-    vec2 p=P.xz*vec2(.45,1.9);
-    float f=noise(p+time*.52)*.67+noise(p*1.8-time*.42)*.33;
-    c=mix(vec3(.02,.50,.68),vec3(.14,.87,.84),f);
-    c+=.33*smoothstep(.67,.75,f);
-  } else if(K==3.){ // lacquer and glass
-    vec3 r=reflect(-v,n);
-    float edge=pow(1.-abs(dot(v,n)),3.);
-    c=C*(.69+.50*diffuse+.13*n.y)+.06*vec3(.83,.87,1.)*max(0.,r.y);
-    c+=vec3(.12,.18,.23)*edge+vec3(.24,.25,.26)*pow(max(0.,dot(r,light)),16.);
-    c+=.08*smoothstep(.065,.08,r.y)*(1.-smoothstep(.08,.19,r.y));
-    if(C.r>.95 && C.b>.67) c+=.11;
-    c*=.84+.16*smoothstep(.08,.52,P.y-floor(P.y/50.)*50.);
-    if(body.w>.005){
-      // Local coordinates keep paint transfer and torn lacquer fixed to the dent.
-      vec2 uv=vec2(body.x+body.z*.91,body.y+.08*body.x);
-      float tear=noise(uv*vec2(5.,85.));
-      float scuff=noise(uv*vec2(14.,31.));
-      float patchiness=.55*tear+.45*scuff;
-      float scratch=smoothstep(.71,.84,tear)*smoothstep(.36,.67,scuff);
-      float worn=smoothstep(.56,.88,patchiness+.31*body.w)*body.w;
-      vec3 steel=vec3(.16,.18,.21)+vec3(.55,.58,.59)*(scratch+.26*diffuse);
-      c=mix(c*(1.-body.w*.27),steel,clamp(worn+.31*scratch*body.w*body.w,0.,1.));
-    }
+  float sun=dayLight(P,diffuse);
+  vec3 c=C;
+  if(K==2.){ c=oceanColor(P,v,time); }
+  else if(K==3.||(K>=13.&&K<=20.)){
+    c=vehicleColor(K,body.xyz,P,C,n,v,sun,inTunnel(road.x),body.w,height,rot,road);
+    if(K==18.) c=mix(c,vec3(1.,.10,.035),braking*.58*smoothstep(.16,.55,C.r));
+    if(K==19.) c+=vec3(.29,.32,.39)*inTunnel(road.x)*smoothstep(.45,.88,C.b);
+  } else if(K==0.||track||(K>=21.&&K<=31.)){
+    c=streetColor(K,P,C,n,v,route,sun,diffuse,d);
   } else if(K==4.){ c=C; }
   else if(K==5.){c=C*(1.+.13*sin(time*6.+P.x*.5));}
   else if(K==6.){c=C; color=vec4(c,.31);return;}
   else if(K==7.){c=C; color=vec4(c,.6);return;}
-  float fog=1.-exp(-pow(d/(K==2.?360.:194.),1.7));
-  vec3 seaMist=vec3(.975,.84,.704);
+  float fog=1.-exp(-pow(d/(K==2.?650.:340.),1.6));
+  vec3 seaMist=vec3(.91,.855,.78);
   color=vec4(mix(c,seaMist,fog),1.);
 }`;
