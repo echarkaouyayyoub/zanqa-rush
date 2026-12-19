@@ -1,6 +1,7 @@
 extends SceneTree
 ## Verify the scene's actual geometry batches and camera response.
 
+const Effects := preload("res://effects.gd")
 var failed := false
 
 func _initialize() -> void:
@@ -10,6 +11,77 @@ func _check(ok: bool, label: String) -> void:
 	if not ok:
 		push_error(label)
 		failed = true
+
+
+func _glass(fx: Effects, a: Dictionary, b: Dictionary) -> void:
+	fx.clear()
+	var left := Transform3D(Basis.IDENTITY, Vector3(-2, 0.043, 0))
+	var right := Transform3D(Basis(Vector3.UP, PI * 0.5), Vector3(2, 0.043, 0))
+	a.impact = {"id":2, "at":0.0, "kind":"car", "s":0.0, "x":0.0, "power":1.0, "side":1, "pane":0, "fracture":3}
+	b.impact = a.impact.duplicate()
+	b.impact.pane = 2
+	a.origins[0] = 0
+	b.origins[2] = 2
+	for c: Dictionary in [a, b]:
+		c.s = 0.0
+		c.v = 0.0
+		c.grind = 0.0
+		c.drift = false
+		c.brake = false
+	var count := 0
+	for i in 2:
+		fx.begin_frame(0.0, Transform3D.IDENTITY)
+		fx.racer(a, left)
+		fx.racer(b, right)
+		fx.submit()
+		if i:
+			_check(fx._particles.size() == count, "Repeated snapshot emits no more glass")
+		count = fx._particles.size()
+	var screen := 0
+	var side := 0
+	var sparks := 0
+	for p in fx._particles:
+		if p.kind == Effects.Kind.SPARK:
+			sparks += 1
+		if p.kind != Effects.Kind.GLASS:
+			continue
+		if p.origin.is_equal_approx(left * fx._glass_origins[0]):
+			screen += 1
+		elif p.origin.is_equal_approx(right * fx._glass_origins[8]):
+			side += 1
+		else:
+			_check(false, "Chips must originate from a fractured pane")
+		var ground := p.chip_position(p.bounce)
+		_check(absf(ground.y - 0.055) < 0.0001 and p.chip_position(p.bounce + 0.05).y > ground.y, "Glass bounces at road level")
+	_check(screen > 0 and side > 2 * screen, "Tempered glass releases more debris than the laminate")
+	_check(sparks == 34, "One shared spark burst")
+	fx.begin_frame(1.1, Transform3D.IDENTITY)
+	a.impact.merge({"id":3, "at":1.1, "fracture":0, "pane":-1}, true)
+	fx.racer(a, left)
+	fx.submit()
+	for p in fx._particles:
+		_check(p.kind != Effects.Kind.GLASS, "No glass on unchanged panes")
+
+
+func _mounts(fx: Effects, car: Dictionary) -> void:
+	fx.clear()
+	car.impact = null
+	car.brake = true
+	car.dents[3] = 66
+	car.dents[5] = 65
+	var offset := Vector3(0, 0.04, -0.29)
+	var mounts := PackedVector3Array([Vector3.ZERO, offset, offset, offset])
+	fx.begin_frame(0.0, Transform3D.IDENTITY)
+	fx.racer(car, Transform3D.IDENTITY, mounts)
+	fx.submit()
+	_check(fx._light.multimesh.visible_instance_count == 3, "Only the surviving brake light glows")
+	car.brake = false
+	car.gas = true
+	fx.begin_frame(0.1, Transform3D.IDENTITY)
+	fx.racer(car, Transform3D.IDENTITY, mounts)
+	fx.submit()
+	_check(fx._particles.size() == 1 and is_equal_approx(fx._particles[0].origin.z, 2.38 + offset.z), "Exhaust follows rear crush")
+
 
 func _run() -> void:
 	var sim := preload("res://race_sim.gd").new()
@@ -38,7 +110,7 @@ func _run() -> void:
 	var displaced := scene._camera.position
 	var count := fx._particles.size()
 	_check(fx._seen.size()==1 and count>30, "Shared collision and debris")
-	_check(fx._surface.multimesh.visible_instance_count>0, "Smoke and glass")
+	_check(fx._surface.multimesh.visible_instance_count>0, "Smoke and metal fragments")
 	scene.update_view(cars, me, me.color, 0.2, 0.0)
 	_check(count==fx._particles.size(), "No repeated particles on pause")
 	_check(scene._camera.position.distance_to(displaced)>0.01, "Camera responds to setting")
@@ -54,6 +126,8 @@ func _run() -> void:
 	scene.update_view(cars, me, me.color, -3.0)
 	_check(fx._marks.is_empty() and fx._particles.is_empty(), "Rematch clears effects")
 	_check(fx._light.multimesh.visible_instance_count==0 and fx._surface.multimesh.visible_instance_count==0, "No stale geometry")
+	_glass(fx, me, other)
+	_mounts(fx, me)
 	scene.queue_free()
 	await process_frame
 	if not failed:

@@ -1,6 +1,48 @@
 // ZR-27, an original low-slung coupe. Coordinates are in metres, nose towards -Z.
 // Paint, reflections, lights and pinstripes are part of the mesh, no texture atlas.
+// The stock panes and every break pattern share the exact same facets.
+const carCanopy = [-1, 1].map(s => [
+  [-.95, .74, .767, .65, .816, .784],
+  [-.76, .785, .785, .647, .942, .935],
+  [-.264, .79, .777, .625, 1.222, 1.267],
+  [-.175, .795, .774, .625, 1.249, 1.298],
+  [ .304, .789, .79, .632, 1.258, 1.315],
+  [ .624, .793, .80, .636, 1.213, 1.267],
+  [ .728, .79, .80, .624, 1.170, 1.212],
+  [1.265, .744, .807, .587, .977, 1.032],
+  [1.682, .735, .819, .559, .863, .858],
+  [1.763, .704, .823, .573, .843, .834]
+].map(([z, w, h, hw, edge, crown], i) => {
+  const pt = (x, y) => [s * x, y, z];
+  const rim = pt(hw, edge), base = pt(w, h);
+  const glass = t => pt(w + (hw - w) * t + .012, h + (edge - h) * t + .005);
+  return {
+    roof: [pt(0, crown), pt(.89 * hw, crown - .021), rim], rim, base,
+    sill: glass(.105), top: glass(i === 1 || i === 7 ? .105 : .895), glint: glass(.74)
+  };
+}));
+
+// Windscreen, rear, left (-X), right (+X). No frame or trim.
+const carPanes = [[], [], [], []];
+for (const [side, rows] of carCanopy.entries()) {
+  const quad = (pane, a, b, c, d, color) => carPanes[pane].push([a, b, c, color], [c, d, a, color]);
+  for (const [i, color] of [[0, '#233e56'], [1, '#315474'], [6, '#28445f'], [7, '#1e354b']]) {
+    const a = rows[i].roof, b = rows[i + 1].roof, pane = i < 2 ? 0 : 1;
+    quad(pane, a[0], a[1], b[1], b[0], color);
+    quad(pane, a[1], a[2], b[2], b[1], '#162c41');
+  }
+  const pane = 2 + side;
+  carPanes[pane].push([rows[1].sill, rows[2].sill, rows[2].top, '#162939']);
+  for (let i = 2; i <= 5; i++) {
+    const a = rows[i], b = rows[i + 1];
+    quad(pane, a.sill, b.sill, b.glint, a.glint, '#172c43');
+    quad(pane, a.glint, b.glint, b.top, a.top, '#2a455c');
+  }
+  carPanes[pane].push([rows[6].sill, rows[7].sill, rows[6].top, '#142337']);
+}
+
 function buildCar(m, paint) {
+  m.wheels = [];
   const carbon = '#141923', black = '#090d16', rubber = '#181c27';
   const graphite = '#313948', alloy = '#939fae', white = '#fff5df';
   const shade = (factor, tint = 0) => {
@@ -109,7 +151,9 @@ function buildCar(m, paint) {
         const a = arch[k], b = liner[k];
         m.quad(a, b, [b[0], .158, b[2]], [a[0], .158, a[2]], black);
       }
+      const first = m.data.length / 30;
       wheel(z, i === 3 ? .999 : 1.010);
+      for (let t = first; t < m.data.length / 30; t++) m.wheels.push(t);
     }
     // Carbon sill and a high contrast lightning slash across the door.
     function sideRow(i) {
@@ -148,44 +192,26 @@ function buildCar(m, paint) {
       m.quad(number(x, y), number(x + w, y), number(x + w, y + h), number(x, y + h), white);
     }
     // Low fastback canopy and tinted glass. The blue facets emulate sky reflections.
-    const canopy = [
-      [-.95, .74, .767, .65, .816, .784],
-      [-.76, .785, .785, .647, .942, .935],
-      [-.264, .79, .777, .625, 1.222, 1.267],
-      [-.175, .795, .774, .625, 1.249, 1.298],
-      [ .304, .789, .79, .632, 1.258, 1.315],
-      [ .624, .793, .80, .636, 1.213, 1.267],
-      [ .728, .79, .80, .624, 1.170, 1.212],
-      [1.265, .744, .807, .587, .977, 1.032],
-      [1.682, .735, .819, .559, .863, .858],
-      [1.763, .704, .823, .573, .843, .834]
-    ].map(([z, w, h, hw, edge, crown]) => [
-      pt(0, crown, z), pt(.89 * hw, crown - .021, z), pt(hw, edge, z), pt(w, h, z)
-    ]);
+    const canopy = carCanopy[s < 0 ? 0 : 1];
     for (let i = 0; i < canopy.length - 1; i++) {
       const a = canopy[i], b = canopy[i + 1];
-      const screen = i < 2 || i > 5 && i < 8;
-      const glass = ['#233e56', '#315474', '', '', '', '', '#28445f', '#1e354b'][i];
-      join(a, b, screen ? [glass, '#162c41', paint] : [paint, glint, paint]);
-      if (i >= 2 && i <= 5 && s === 1) stripes(a[0], a[1], b[0], b[1]);
-      if (screen) m.tube(a[2], b[2], .017, carbon, 5);
-      if (i >= 1 && i <= 6) {
-        const uv = patch(a[3], b[3], b[2], a[2], pt(.012, .005, 0));
-        const A = uv(0, .105), B = uv(1, .105);
-        const C = uv(1, i === 6 ? .105 : .895), D = uv(0, i === 1 ? .105 : .895);
-        if (i === 1) m.tri(A, B, C, '#162939');
-        else if (i === 6) m.tri(A, B, D, '#142337');
-        else {
-          m.quad(A, B, uv(1, .74), uv(0, .74), '#172c43');
-          m.quad(uv(0, .74), uv(1, .74), C, D, '#2a455c');
-        }
-        m.tube(A, B, .012, black, 4);
-        m.tube(C, D, .016, carbon, 4);
-        if (i === 4) m.tube(A, D, .034, black, 5);
+      const screen = i < 2 || i === 6 || i === 7;
+      if (screen) m.tube(a.rim, b.rim, .017, carbon, 5);
+      else {
+        join(a.roof, b.roof, [paint, glint]);
+        if (i >= 2 && i <= 5 && s === 1) stripes(a.roof[0], a.roof[1], b.roof[0], b.roof[1]);
       }
+      if (i >= 1 && i <= 6) {
+        // Leave an actual aperture between the rails, including under intact glass.
+        m.quad(a.rim, b.rim, b.top, a.top, paint);
+        m.quad(a.sill, b.sill, b.base, a.base, paint);
+        m.tube(a.sill, b.sill, .012, black, 4);
+        m.tube(b.top, a.top, .016, carbon, 4);
+        if (i === 4) m.tube(a.sill, a.top, .034, black, 5);
+      } else m.quad(a.rim, a.base, b.base, b.rim, paint);
     }
     for (const i of [2, 6, 8]) {
-      const a = canopy[i];
+      const a = canopy[i].roof;
       m.tube(a[0], a[1], .013, black, 5);
       m.tube(a[1], a[2], .013, black, 5);
     }
@@ -285,5 +311,185 @@ function buildCar(m, paint) {
     [11, 4, 3, 1], [15, 0, 3, 1], [17, 1, 1, 4]
   ]) {
     m.quad(plate(x, y), plate(x + w, y), plate(x + w, y + h), plate(x, y + h), carbon);
+  }
+  m.panes = carPanes.map(faces => faces.map(face => {
+    const index = m.data.length / 30;
+    m.tri(...face);
+    return index;
+  }));
+}
+
+// Section selectors run from -X to +X on the screens, nose to tail on the sides.
+function glassOrigin(pane, section) {
+  const x = [-.335, .04, .335][section];
+  if (pane === 0) return [x, section === 1 ? 1.064 : 1.053, -.565];
+  if (pane === 1) return [x, section === 1 ? 1.06 : 1.048, 1.176];
+  return [(pane === 2 ? -1 : 1) * [.715, .725, .712][section], 1.02, [-.256, .097, .676][section]];
+}
+
+// Build once per break pattern. Work in metres on the projected pane, then
+// clip every chip and fissure against the original triangles before lifting it
+// back to the canopy. This keeps the web seated across creases and off trim.
+function buildDamageGlass(m, pane, stage, origin) {
+  let seed = 2371 + pane * 953 + origin * 5119;
+  const random = () => (seed = seed * 16807 % 2147483647) / 2147483647;
+  const side = pane === 2 ? -1 : 1;
+  const project = ([x, y, z]) => pane >= 2 ? [z, y] : [x, z * (pane === 0 ? 1.2 : -1.06)];
+  const mix = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+  const area = (a, b, p) => (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
+  const facets = carPanes[pane].map(([a, b, c]) => {
+    const uv = [project(a), project(b), project(c)], d = area(...uv);
+    const surface = (p, lift) => {
+      const u = area(uv[1], uv[2], p) / d, v = area(uv[2], uv[0], p) / d;
+      const q = a.map((x, i) => x * u + b[i] * v + c[i] * (1 - u - v));
+      if (pane < 2) q[1] += lift;
+      else q[0] += side * lift;
+      return q;
+    };
+    return {uv, surface, sign: Math.sign(d)};
+  });
+  function patch(points, color, lift) {
+    for (const {uv, surface, sign} of facets) {
+      let poly = points;
+      for (let i = 0; i < 3 && poly.length; i++) {
+        const a = uv[i], b = uv[(i + 1) % 3], clipped = [];
+        let prev = poly[poly.length - 1], h = sign * area(a, b, prev);
+        for (const p of poly) {
+          const k = sign * area(a, b, p);
+          if ((h < 0) !== (k < 0)) clipped.push(mix(prev, p, h / (h - k)));
+          if (k >= 0) clipped.push(p);
+          prev = p;
+          h = k;
+        }
+        poly = clipped;
+      }
+      for (let i = 2; i < poly.length; i++) {
+        if (Math.abs(area(poly[0], poly[i - 1], poly[i])) < 1e-8) continue;
+        m.tri(surface(poly[0], lift), surface(poly[i - 1], lift), surface(poly[i], lift), color);
+      }
+    }
+  }
+  const ice = '#d8f7ff', frost = '#84cde4', glint = '#f7ffff';
+  function crack(a, b, width, color, taper = .68) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], r = .5 * width / Math.hypot(dx, dy);
+    const edge = (p, w) => [p[0] - dy * r * w, p[1] + dx * r * w];
+    const corners = [edge(a, -1), edge(a, 1)];
+    if (taper) corners.push(edge(b, taper), edge(b, -taper));
+    else corners.push(b);
+    patch(corners, color, .0035);
+  }
+
+  if (stage === 3 && pane !== 0) {
+    // Tempered glass sheds its centre. Build the window reveal and dark cabin
+    // below the tooth line. Matte surfaces inside mustn't reflect the sky.
+    const rear = pane === 1, [left, right] = carCanopy, rows = carCanopy[pane - 2];
+    const rim = rear ? [
+      ...left[6].roof.slice(1).reverse(), ...right[6].roof, right[7].rim,
+      ...right[8].roof.slice(1).reverse(), ...left[8].roof, left[7].rim
+    ] : [...rows.slice(1, 8).map(r => r.sill), ...rows.slice(2, 7).reverse().map(r => r.top)];
+    const recess = ([x, y, z]) => rear ? [x, .84, z] : [side * .52, y, z];
+    const old = m.kind;
+    m.kind = 4;
+    for (const [a, b, c] of carPanes[pane]) m.tri(recess(a), recess(b), recess(c), '#090e19');
+    for (const [i, a] of rim.entries()) {
+      const b = rim[(i + 1) % rim.length];
+      m.quad(a, b, recess(b), recess(a), i % 2 ? '#17212d' : '#1b2735');
+    }
+    // Sculpted bucket seats with shoulder bolsters and harness straps.
+    if (rear) {
+      m.quad([-.58, .87, 1.194], [.58, .87, 1.194], [.58, .87, 1.241], [-.58, .87, 1.241], '#354354');
+      m.quad([-.58, .87, 1.241], [.58, .87, 1.241], [.58, .84, 1.241], [-.58, .84, 1.241], '#1d2634');
+      for (const seat of [-.32, .32]) {
+        const at = (u, y, d = 0) => [seat + u, y, .88 + d];
+        m.quad(at(-.14, .84), at(.14, .84), at(.109, 1.01), at(-.109, 1.01), '#242e40');
+        m.quad(at(-.109, 1.01), at(.109, 1.01), at(.083, 1.125), at(-.083, 1.125), '#303d50');
+        m.quad(at(-.083, 1.125), at(.083, 1.125), at(.077, 1.14), at(-.077, 1.14), '#556778');
+        for (const s of [-1, 1]) {
+          m.quad(at(.14 * s, .84), at(.193 * s, .84, -.045),
+            at(.165 * s, .98, -.04), at(.109 * s, 1.01), '#192432');
+          m.quad(at(.014 * s, .945, .005), at(.087 * s, .945, .005),
+            at(.081 * s, .987, .005), at(.014 * s, .987, .005), '#090e19');
+          m.quad(at(.024 * s, .965, .006), at(.07 * s, .965, .006),
+            at(.09 * s, .87, .34), at(.048 * s, .87, .34), '#843444');
+        }
+      }
+    } else {
+      const at = (z, y, d = 0) => [side * (.56 + d), y, z];
+      m.quad(at(.13, .84), at(.49, .84), at(.53, 1.01), at(.24, .98), '#242e40');
+      m.quad(at(.24, .98), at(.53, 1.01), at(.53, 1.135), at(.395, 1.135), '#303d50');
+      m.quad(at(.24, .98), at(.36, 1.1), at(.39, 1.1, .016), at(.31, .975, .025), '#46586b');
+      m.quad(at(.14, .84, .035), at(.2, .84, .035), at(.38, 1.012, .035), at(.338, 1.02, .035), '#843444');
+      m.quad(at(-.465, .84), at(-.2, .84), at(-.25, .917), at(-.419, .93), '#253144');
+    }
+    m.kind = old;
+    const center = rear ? [0, -1.23] : [.24, 1.01];
+    for (const [i, point] of rim.entries()) {
+      const a = project(point), b = project(rim[(i + 1) % rim.length]);
+      const size = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      const count = Math.ceil(size / .09), inward = Math.sign(area(a, b, center)) / size;
+      let prev = a, foot = a;
+      for (let j = 1; j <= count; j++) {
+        const base = mix(a, b, j / count);
+        const depth = .014 + random() ** 2 * (rear ? .14 : .087);
+        const tip = mix(mix(foot, base, random()), center, .6 * depth);
+        tip[0] += (a[1] - b[1]) * inward * depth;
+        tip[1] += (b[0] - a[0]) * inward * depth;
+        patch([foot, base, tip], '#27455e', 0);
+        if (j > 1) patch([foot, tip, prev], random() < .3 ? '#659ab8' : '#416a85', 0);
+        crack(prev, tip, .009 + .011 * random(), j % 3 ? ice : frost);
+        foot = base;
+        prev = tip;
+      }
+      crack(prev, b, .009, frost);
+    }
+    return;
+  }
+
+  // The laminated windscreen stays in its frame. Reuse the same knots as
+  // damage grows, extending existing rays and opening secondary fractures.
+  for (const face of carPanes[pane]) m.tri(...face);
+  if (!stage) return;
+  function star(center, count, scale, level, maxSteps) {
+    const rays = [];
+    for (let i = 0; i < count; i++) {
+      const angle = (i + .54 * random()) * 2 * Math.PI / count;
+      rays.push([.028, .067, .135, .232, .363, .54, .79, 1.14].map(radius => {
+        const t = angle + .25 * (random() - .5), r = radius * scale * (.82 + .36 * random());
+        return [center[0] + r * Math.cos(t), center[1] + r * Math.sin(t)];
+      }));
+    }
+    // Stop at the first crossing of the frame. Don't start a link between two
+    // out-of-bounds points or it could leave a detached stroke at the edge.
+    const inside = p => facets.some(({uv, sign}) =>
+      uv.every((a, i) => area(a, uv[(i + 1) % 3], p) * sign >= 0));
+    const lengths = rays.map((ray, i) => {
+      const end = ray.findIndex(p => !inside(p));
+      const limit = level === 1 ? [3, 2, 4, 1][i % 4] : level === 2 ? 5 + i % 4 : ray.length;
+      return Math.min(maxSteps, limit, end < 0 ? ray.length : end + 1);
+    });
+    for (const [i, ray] of rays.entries()) {
+      const neighbor = (i + 1) % count, next = rays[neighbor], length = lengths[i];
+      patch([center, ray[0], next[0]], [glint, '#547c99', frost, ice][i % 4], .005);
+      for (let j = 1; j < ray.length; j++) {
+        const a = ray[j - 1], b = ray[j], split = random(), link = random(), shift = random();
+        if (j >= length) continue;
+        if (j === 1 || (level >= 2 && shift < level * .14))
+          patch([a, b, next[j - 1]], j === 1 ? '#80b1c8' : '#4b738f', .0015);
+        crack(a, b, (.015 - j * .001) * scale, (i + j) % 3 ? ice : glint, j === length - 1 ? 0 : .76);
+        if (j < lengths[neighbor] && (inside(b) || inside(next[j])) &&
+            link < (level === 1 ? .24 : level === 2 ? .54 : .85))
+          crack(b, next[j], .008 * scale, j % 2 ? frost : ice);
+        if (j > 1 && split < .32) {
+          const fork = mix(b, next[j], .23 + .32 * shift);
+          crack(a, fork, .007 * scale, frost, 0);
+        }
+      }
+    }
+  }
+  star(project(glassOrigin(pane, origin)), 13, 1, stage, 8);
+  if (stage === 3) {
+    const extra = project(glassOrigin(0, origin === 0 ? 2 : 0));
+    extra[1] -= .17;
+    star(extra, 7, .66, 2, 5);
   }
 }

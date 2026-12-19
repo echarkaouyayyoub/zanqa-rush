@@ -16,8 +16,15 @@ function gpu(canvas) {
   });
   // Two reusable streams share the static mesh format. Reserve their full capacity
   // once, then upload only the populated part of each effect batch.
-  const streams=[];
+  const streams=[], replacements=[];
   const upload=m=>{
+    if(m.replace!=null&&replacements[m.replace]){
+      const model=replacements[m.replace];
+      gl.bindBuffer(gl.ARRAY_BUFFER,model.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER,m.data,gl.DYNAMIC_DRAW);
+      model.count=m.data.length/10;
+      return model;
+    }
     const stream=+!!m.additive;
     if(m.dynamic&&streams[stream]){
       const model=streams[stream];
@@ -37,6 +44,7 @@ function gpu(canvas) {
       gl.vertexAttribPointer(i,i===3?1:3,gl.FLOAT,false,40,12*i);
     }
     const model={vao,count:m.data.length/10};
+    if(m.replace!=null)replacements[m.replace]=Object.assign(model,{buffer});
     if(m.dynamic)streams[stream]=Object.assign(model,{buffer,dynamic:true,additive:m.additive});
     return model;
   };
@@ -68,13 +76,7 @@ function gpu(canvas) {
 }
 function Renderer(driver) {
   const {upload,draw}=driver;
-  const world=makeWorld(upload),paint=new Map(),identity=basis(),zero=[0,0,0];
-  const model=color=>{
-    if(!paint.has(color)){
-      const m=new Mesh(3);buildCar(m,color);paint.set(color,upload(m));
-    }
-    return paint.get(color);
-  };
+  const world=makeWorld(upload),identity=basis(),zero=[0,0,0];
   const shadow=new Mesh(7);
   for(const [w,h] of [[1.2,2.42],[1.05,2.23]]) {
     const ring=Array.from({length:28},(_,i)=>{
@@ -89,12 +91,20 @@ function Renderer(driver) {
     const p=i=>[x+.075*Math.cos(Math.PI*i/3),.28+.075*Math.sin(Math.PI*i/3),2.29];
     thruster.tri(p(j),p(j+1),[x,.25,3.26],j%2?'#2ccfff':'#a6ffff');
   }
-  const flame=upload(thruster);
+  const flame=upload(thruster),model=garage(driver,thruster,flame);
   let effects;
-  function render(aspect,time,cars,player,showcaseColor,raceTime=time,shake=1) {
-    const showcase=!player;
+  function render(aspect,time,cars,player,showcaseColor,raceTime=time,shake=1,inspect=null) {
+    const showcase=!player||!!inspect;
     let eye,target,shift=0,fov,progress;
-    if(showcase) {
+    if(inspect) {
+      // Present a parked copy on the seafront without changing the racing car.
+      progress=54;
+      const a=inspect.angle,distance=5.25,p=Sim.point(progress,-1.1);
+      eye=add(xyz(p),[-Math.sin(a)*distance,2.21,-Math.cos(a)*distance]);
+      target=xyz(p,.65);
+      fov=2*Math.atan(Math.max(.395,.61/aspect));
+      cars=[{...inspect.car,s:progress,x:-1.1,vx:0,turn:0,yawKick:0,boost:false,drift:false}];
+    } else if(showcase) {
       effects=undefined;
       progress=54;
       const p=Sim.point(progress,-1.1),a=-.77+.095*Math.sin(time*.28);
@@ -140,9 +150,10 @@ function Renderer(driver) {
       const p=Sim.point(c.s,c.x);
       const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009+(c.yawKick||0);
       const params={...shared,origin:xyz(p,.043),rot:basis(yaw,p.slope)};
-      draw(blob,params);draw(model(c.color),params);
-      if(c.boost)draw(flame,params);
-      if(!showcase&&c.finish==null&&gap>-16&&gap<100)nearby.push({c,p,rot:params.rot,origin:params.origin});
+      const vehicle=model(c);
+      draw(blob,params);draw(vehicle.body,params);
+      if(c.boost)draw(vehicle.flame,params);
+      if(!showcase&&c.finish==null&&gap>-16&&gap<100)nearby.push({c,p,mounts:vehicle.mounts,rot:params.rot,origin:params.origin});
     }
     if(!showcase) {
       effects??=makeEffects(driver);

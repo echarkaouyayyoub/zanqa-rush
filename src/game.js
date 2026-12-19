@@ -22,7 +22,8 @@
   function navigate(next) {
     screen=next;
     const racing=!!race;
-    const panel=next!=='home'&&next!=='play';
+    const panel=next!=='home'&&next!=='play'&&next!=='inspect';
+    show('inspection',next==='inspect');
     show('home',next==='home');show('toolbar',next==='home');show('shade',!racing);
     show('hud',racing&&next==='play');show('overlay',panel);
     for(const p of document.querySelectorAll('.panel'))p.hidden=p.id!==next;
@@ -66,7 +67,8 @@
   function finish(){
     const c=race.cars.find(c=>c.id===playerId),order=Sim.order(race.cars),place=order.indexOf(c)+1;
     if(screen!=='results') {
-      navigate('results');Sound.event('finish');
+      const returning=screen==='inspect'&&inspectFrom==='results';
+      navigate('results');if(!returning)Sound.event('finish');
       if(c.finish!==null&&(!startBest||c.finish<startBest))save('best',c.finish);
     }
     set('outcome',c.finish===null?'Hors délai':place===1?'Victoire !':place+'ᵉ place');
@@ -97,7 +99,7 @@
     if(!race||room.state.time<race.time-.3)begin(room.state,room.id);
     else {
       previous=race;race=room.state;
-      if(screen==='results'||race.phase==='finished')finish();
+      if(screen!=='inspect'&&(screen==='results'||race.phase==='finished'))finish();
     }
     lastPacket=performance.now();
   };
@@ -152,6 +154,49 @@
       show('restart',!room);navigate('paused');
     }else if(screen==='paused'){paused=false;navigate('play');}
   }
+  let inspectFrom,inspected,angle=0,targetAngle=0,drag;
+  function selectDriver(step){
+    const i=race.cars.findIndex(c=>c.id===inspected);
+    const car=race.cars[Sim.wrap(Math.max(i,0)+step,race.cars.length)];
+    inspected=car.id;
+    const zone=car.dents.indexOf(Math.max(...car.dents));
+    angle=targetAngle=[.83,.47,-.83,2.32,2.65,-2.32,1.08,1.57,2.05,-1.08,-1.57,-2.05][zone];
+  }
+  function inspection(dt){
+    if(!race.cars.some(c=>c.id===inspected))selectDriver(0);
+    const car=race.cars.find(c=>c.id===inspected);
+    angle=Sim.mix(angle,targetAngle,1-Math.exp(-dt*13));
+    set('driverCount','Pilote '+(race.cars.indexOf(car)+1)+' / '+race.cars.length);
+    set('driverName',car.name);
+    $('driverName').style.color=car.color;
+    const glass=car.glass.filter(v=>v>0).length;
+    const worst=Math.max(...car.dents);
+    const state=worst>60?'Tôle enfoncée':worst>0?'Carrosserie marquée':'Carrosserie intacte';
+    set('bodyStatus',state+(glass?' · '+glass+(glass===1?' vitrage touché':' vitrages touchés'):''));
+    return {car,angle};
+  }
+  function closeInspect(){
+    drag=null;
+    if(inspectFrom==='results'||race.phase==='finished')finish();
+    else navigate('paused');
+  }
+  $('inspectRace').onclick=$('inspectFinish').onclick=()=>{
+    inspectFrom=screen;inspected=playerId;selectDriver(0);inspection(0);navigate('inspect');
+  };
+  $('closeInspect').onclick=closeInspect;
+  $('prevDriver').onclick=()=>selectDriver(-1);
+  $('nextDriver').onclick=()=>selectDriver(1);
+  $('spinLeft').onclick=()=>targetAngle-=Math.PI/4;
+  $('spinRight').onclick=()=>targetAngle+=Math.PI/4;
+  $('inspection').onpointerdown=e=>{
+    if(e.target.closest('button'))return;
+    drag={id:e.pointerId,x:e.clientX,angle};
+    $('inspection').setPointerCapture(e.pointerId);
+  };
+  $('inspection').onpointermove=e=>{
+    if(drag?.id===e.pointerId)targetAngle=drag.angle+(e.clientX-drag.x)*6/innerWidth;
+  };
+  $('inspection').onlostpointercapture=()=>{drag=null;};
   $('pause').onclick=$('resume').onclick=pause;
   $('reload').onclick=()=>location.reload();
   function resetInput(){
@@ -170,7 +215,13 @@
   addEventListener('keydown',e=>{
     if(e.repeat)return;
     Sound.unlock();
-    if(e.code==='Escape'){if(screen==='settings')closeSettings();else if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
+    if(e.code==='Escape'){if(screen==='inspect')closeInspect();else if(screen==='settings')closeSettings();else if(screen==='play'||screen==='paused')pause();else if(screen!=='errorPanel')home();return;}
+    if(screen==='inspect'&&e.code.startsWith('Arrow')){
+      e.preventDefault();
+      if(e.code==='ArrowLeft'||e.code==='ArrowRight')targetAngle+=e.code==='ArrowLeft'?-Math.PI/4:Math.PI/4;
+      else selectDriver(e.code==='ArrowUp'?-1:1);
+      return;
+    }
     if(e.target.tagName==='INPUT'||e.target.tagName==='BUTTON')return;
     if(screen==='home'&&e.code==='Enter'){solo();return;}
     if(screen==='play'&&bindings[e.code]){e.preventDefault();keys.add(bindings[e.code]);}
@@ -265,12 +316,12 @@
         race.displayed=true;finish();
       }
     }
-    if(screen==='play'||now-lastDraw>40){
+    if(screen==='play'||screen==='inspect'||now-lastDraw>40){
       lastDraw=now;
       const {cars,time}=race?interpolated(now):{cars:[],time:0};
       const player=cars.find(c=>c.id===playerId);
       if(screen==='play'&&player)Sound.drive(cars,player,time,Sim.length);
-      render(canvas.width/canvas.height,now/1000,cars,player,paint,time,levels.shake);
+      render(canvas.width/canvas.height,now/1000,cars,player,paint,time,levels.shake,screen==='inspect'?inspection(dt):null);
     }
     requestAnimationFrame(frame);
   }

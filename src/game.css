@@ -148,3 +148,21 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
   #toolbar button{width:clamp(33px,9.5vw,42px)}
   .location span{display:none}
 }
+
+#inspection{position:fixed;inset:0;touch-action:none}
+#inspection small{display:block;font-size:clamp(10px,1vw,15px);text-transform:uppercase;letter-spacing:.12em;color:var(--cyan)}
+#inspection b{display:block;font-size:clamp(15px,1.5vw,23px);margin-top:3px}
+#condition,#drivers{position:absolute;background:var(--card);padding:11px 18px;border-radius:11px}
+#condition{top:4%;left:3%;max-width:61%}
+#inspection .btn{font-size:clamp(26px,2.4vw,44px);width:1.7em;min-height:1.7em;padding:0;touch-action:manipulation}
+#inspection #closeInspect{position:absolute;right:3%;top:4%;min-height:43px;font-size:20px;width:auto;padding:0 18px}
+#spinLeft,#spinRight{position:absolute;top:50%;transform:translateY(-50%);background:var(--card)}
+#spinLeft{left:3%}#spinRight{right:3%}
+#drivers{left:50%;bottom:4%;transform:translateX(-50%);display:flex;align-items:center;gap:15px;text-align:center}
+#drivers div{width:clamp(130px,19vw,300px)}
+#driverName{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-height:510px){
+  #condition,#drivers{padding:5px 10px}
+  #drivers{bottom:1.5%}
+  #condition,#inspection #closeInspect{top:2%}
+}

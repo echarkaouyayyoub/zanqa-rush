@@ -69,6 +69,15 @@ func _run() -> void:
 	_require(game.race.time == t and game.fields.shake is HSlider, "Pause during settings")
 	game._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	_require(game.screen == "pause", "Android back must preserve the race")
+	game._inspect()
+	game._process(0.016)
+	_require(game.screen == "inspect" and game.fields.driver_name.text == "Toi", "Inspect the local driver")
+	game._select_driver(1)
+	game._physics_process(1.0/60.0)
+	game._process(0.016)
+	_require(game.race.time == t and game.fields.driver_name.text == "Inès", "Inspect competitor while paused")
+	game._notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
+	_require(game.screen == "pause", "Android back from inspection")
 	game._hud()
 	for p in game.race.cars:
 		p.bot = true
@@ -86,6 +95,10 @@ func _run() -> void:
 			break
 		game._physics_process(1.0/60.0)
 	_require(game.race.phase == "finished", "AI stalled on podium")
+	game._inspect()
+	game._process(0.016)
+	game._close_inspection()
+	_require(game.screen == "finish", "Inspection returns to podium")
 	game._home()
 	_require(game.race.is_empty() and game.pads.is_empty(), "Session cleanup failed")
 	game.queue_free()

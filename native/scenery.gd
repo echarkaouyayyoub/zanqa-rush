@@ -9,6 +9,8 @@ const ART := "res://generated/coast.zrb"
 
 var _sim: RefCounted
 var _effects := preload("res://effects.gd").new()
+var _damage := preload("res://damage.gd").new()
+var _mounts := PackedVector3Array()
 var _camera := Camera3D.new()
 var _groups: Array[Node3D] = []
 var _locations := PackedFloat32Array()
@@ -41,7 +43,7 @@ func _read_model(data: PackedFloat32Array, n: int) -> ArrayMesh:
 	arrays[Mesh.ARRAY_COLOR] = colors
 	var result := ArrayMesh.new()
 	result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	result.surface_set_material(0, _shade if data[9] >= 6.0 else _solid)
+	result.surface_set_material(0, _shade if data[9] == 6.0 or data[9] == 7.0 else _solid)
 	return result
 
 
@@ -52,6 +54,9 @@ func _load_assets() -> Dictionary:
 		return {}
 	var cursor := 8 + bytes.decode_u32(4)
 	var meta: Dictionary = JSON.parse_string(bytes.slice(8, cursor).get_string_from_utf8())
+	if not meta.has("anchors") or not _damage.setup(meta, _read_model):
+		return {}
+	var car_indices := PackedInt32Array(meta.paints.values())
 	for i in int(meta.count):
 		if cursor + 4 > bytes.size():
 			return {}
@@ -60,6 +65,8 @@ func _load_assets() -> Dictionary:
 		if n <= 0 or n % 3 or cursor + n * 40 > bytes.size():
 			return {}
 		var data := bytes.slice(cursor, cursor + n * 40).to_float32_array()
+		if i == int(meta.flame) or i in car_indices:
+			_damage.stock(i, data, i == int(meta.flame))
 		_models.append(_read_model(data, n))
 		cursor += n * 40
 	return meta
@@ -107,7 +114,7 @@ func setup(sim: RefCounted) -> void:
 	_camera.environment = environment
 	add_child(_camera)
 	_camera.current = true
-	_effects.setup(self, sim)
+	_effects.setup(self, sim, meta.glassOrigins)
 	update_view([], {}, _sim.colors[0])
 
 
@@ -122,14 +129,22 @@ func _draw_car(slot: int, c: Dictionary, race_time := 0.0) -> Transform3D:
 		_cars.append(chassis)
 	var root := _cars[slot]
 	var body: MeshInstance3D = root.get_child(0)
-	if body.mesh != _models[model_index]:
-		body.mesh = _models[model_index]
+	var variant := _damage.variant(c, model_index)
+	_mounts = variant.get("mounts", PackedVector3Array())
+	var shape: ArrayMesh = variant.get("body", _models[model_index])
+	if body.mesh != shape:
+		body.mesh = shape
 	root.visible = true
 	var flame: MeshInstance3D = root.get_child(2)
+	var jets: ArrayMesh = variant.get("flame", _models[_flame])
+	if flame.mesh != jets:
+		flame.mesh = jets
 	flame.visible = c.get("boost", false)
 	if flame.visible:
 		# Scale from the exhaust tips, keeping all four jets attached to the pipes.
 		var reach := 1.32 + 0.24 * sin(race_time * 79.0 + c.slot * 1.8)
+		if not variant.is_empty():
+			reach = 1.0 # Off-centre exhausts pivot at different depths.
 		flame.scale.z = reach
 		flame.position.z = 2.29 * (1.0 - reach)
 	var p: Dictionary = _sim.point(c.s, c.x)
@@ -157,7 +172,7 @@ func _camera_kick(car: Dictionary, road: Dictionary, now: float, shake: float) -
 	return kick * clampf(shake, 0.0, 1.0)
 
 
-func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.0, shake := 0.7) -> void:
+func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.0, shake := 0.7, inspection: Dictionary = {}) -> void:
 	if _paints.is_empty():
 		return
 	var size := get_viewport().get_visible_rect().size
@@ -168,7 +183,19 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 	var eye: Vector3
 	var target: Vector3
 	var visible_count := 0
-	if player.is_empty():
+	if not inspection.is_empty():
+		progress = 54.0
+		var car: Dictionary = inspection.car.duplicate()
+		car.merge({"s":progress, "x":-1.1, "turn":0.0, "vx":0.0, "yawKick":0.0, "boost":false, "drift":false}, true)
+		var point: Dictionary = _sim.point(progress, car.x)
+		var angle: float = inspection.angle
+		var center := Vector3(point.x,point.y,point.z)
+		eye = center + Vector3(-sin(angle)*5.25, 2.21, -cos(angle)*5.25)
+		_camera.set_perspective(rad_to_deg(2.0*atan(maxf(0.395,0.61/aspect))),0.1,950.0)
+		_camera.look_at_from_position(eye,center+Vector3.UP*0.65, Vector3.UP)
+		_draw_car(0,car)
+		visible_count = 1
+	elif player.is_empty():
 		_effects.clear()
 		progress = 54.0
 		var point: Dictionary = _sim.point(progress, -1.1)
@@ -202,9 +229,12 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 				continue
 			var pose := _draw_car(visible_count, car, race_time)
 			if gap > -24.0 and gap < 135.0:
-				_effects.racer(car, pose)
+				_effects.racer(car, pose, _mounts)
 			visible_count += 1
 		_effects.submit()
+	# Suspend the transient road effects while looking at the parked copy.
+	_effects._light.visible = inspection.is_empty()
+	_effects._surface.visible = inspection.is_empty()
 	for i in range(visible_count, _cars.size()):
 		_cars[i].visible = false
 	for i in _groups.size():

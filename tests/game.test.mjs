@@ -45,7 +45,7 @@ test('Four-car deterministic race and standings',()=>{
 
 test('Each scene emits finite triangle buffers and valid draw bindings',()=>{
   const ctx={};
-  for(const f of ['sim','mesh','car','medina','world','shaders','effects','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
+  for(const f of ['sim','mesh','car','bodywork','damage','medina','world','shaders','effects','renderer'])runInNewContext(read('src/'+f+'.js'),ctx);
   let draws=0;
   const render=ctx.Renderer({
     clear(){draws=0;},
@@ -94,8 +94,16 @@ test('UI smoke test with DOM and GPU doubles: menu, race, pause, replay and fini
   elements.tuneRace.onclick();frame();assert.equal(elements.settings.hidden,false);
   events.keydown({code:'Escape'});frame();
   assert.equal(elements.paused.hidden,false);assert.equal(elements.clock.textContent,clock);
+  elements.inspectRace.onclick();frame();
+  assert.equal(elements.inspection.hidden,false);assert.equal(elements.driverName.textContent,'Toi');
+  elements.nextDriver.onclick();elements.spinRight.onclick();frame();
+  assert.equal(elements.driverName.textContent,'Inès');assert.equal(elements.clock.textContent,clock);
+  events.keydown({code:'Escape'});assert.equal(elements.paused.hidden,false);
   elements.resume.onclick();elements.restart.onclick();
   events.keydown({code:'ArrowUp',target:{},preventDefault:dummy});
   for(;i<2000&&elements.results.hidden;)frame();
   assert.equal(elements.results.hidden,false);assert.equal(elements.scores.children.length,4);
+  elements.inspectFinish.onclick();frame();elements.prevDriver.onclick();frame();
+  assert.equal(elements.driverName.textContent,'Yanis');
+  elements.closeInspect.onclick();assert.equal(elements.results.hidden,false);
 });
