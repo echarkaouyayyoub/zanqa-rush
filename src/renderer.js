@@ -92,8 +92,10 @@ function Renderer(driver) {
     thruster.tri(p(j),p(j+1),[x,.25,3.26],j%2?'#2ccfff':'#a6ffff');
   }
   const flame=upload(thruster),model=garage(driver,thruster,flame);
-  let effects;
-  function render(aspect,time,cars,player,showcaseColor,raceTime=time,shake=1,inspect=null) {
+  let effects, cityWorld;
+  function render(aspect,time,cars,player,showcaseColor,raceTime=time,shake=1,inspect=null,city=null) {
+    if (city && !inspect) cityWorld ??= makeCityWorld(City.network,upload);
+    const inCity = !!city && !inspect;
     const showcase=!player||!!inspect;
     let eye,target,shift=0,fov,progress;
     if(inspect) {
@@ -117,7 +119,7 @@ function Renderer(driver) {
       cars=[{s:progress,x:-1.1,color:showcaseColor,turn:0,vx:0}];
     } else {
       progress=player.s;
-      const p=Sim.point(progress,player.x);
+      const p=inCity?City.point(player):Sim.point(progress,player.x);
       const hit=player.impact,age=hit?raceTime-hit.at:-1;
       const gain=Sim.clamp(shake,0,1);
       const kick=age<0?0:gain*hit.power*Math.max(0,1-age/(.16+.18*hit.power))**2;
@@ -125,7 +127,7 @@ function Renderer(driver) {
       const offset=player.turn*.44+kick*.18*Math.cos(55*age)*(hit?.side||.35);
       const distance=7.65+player.v*.012-.16*kick*Math.cos(31*age)*(hit?.end||0);
       eye=[p.x-p.fx*distance+p.fz*offset,p.y+3.31-p.slope*distance+lift,p.z-p.fz*distance-p.fx*offset];
-      target=xyz(Sim.point(progress+9,player.x*.86),.94);
+      target=inCity?[p.x+9*p.fx,.94,p.z+9*p.fz]:xyz(Sim.point(progress+9,player.x*.86),.94);
       fov=(57+Math.min(player.v,60)*.11+(player.boost?5:0))*Math.PI/180;
       if(aspect<1)fov*=1.2;
     }
@@ -136,26 +138,33 @@ function Renderer(driver) {
     draw(null,{view,lens,shift,time});
     const shared={eye,view,lens,time,shift};
     const base={...shared,origin:zero,rot:identity};
-    draw(world.terrain,base);
-    const list=world.groups.filter(g=>{
+    draw(inCity?cityWorld.terrain:world.terrain,base);
+    const list=inCity?[]:world.groups.filter(g=>{
       const delta=Sim.wrap(g.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
       return delta>-290&&delta<350;
     });
     for(const g of list)draw(g.model,base);
     for(const g of list)if(g.shade)draw(g.shade,base);
+    if(inCity) {
+      for(const {model,bounds:[x0,z0,x1,z1]} of cityWorld.models) {
+        if (eye[0]+620>=x0&&eye[0]-620<=x1&&eye[2]+620>=z0&&eye[2]-620<=z1)draw(model,base);
+      }
+      const [x,z]=City.target(City.network,city);
+      draw(cityWorld.markers[city.passed?0:1],{...base,origin:[x,0,z]});
+    }
     const nearby=[];
     for(const c of cars) {
       const gap=Sim.wrap(c.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
       if(!showcase&&c!==player&&(c.finish!=null||gap < -260||gap>320))continue;
-      const p=Sim.point(c.s,c.x);
-      const yaw=p.yaw-c.turn*(c.drift?.34:.09)-c.vx*.009+(c.yawKick||0);
+      const p=inCity?City.point(c):Sim.point(c.s,c.x);
+      const yaw=p.yaw-(inCity?0:c.turn*(c.drift?.34:.09))-c.vx*.009+(c.yawKick||0);
       const params={...shared,origin:xyz(p,.043),rot:basis(yaw,p.slope)};
       const vehicle=model(c);
       draw(blob,params);draw(vehicle.body,params);
       if(c.boost)draw(vehicle.flame,params);
       if(!showcase&&c.finish==null&&gap>-16&&gap<100)nearby.push({c,p,mounts:vehicle.mounts,rot:params.rot,origin:params.origin});
     }
-    if(!showcase) {
+    if(!showcase&&!inCity) {
       effects??=makeEffects(driver);
       effects(nearby,raceTime,base);
     }
