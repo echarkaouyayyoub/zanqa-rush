@@ -52,15 +52,18 @@ uniform float shift;
 uniform mat3 rot;
 uniform vec3 origin;
 out vec3 P,N,C;
+out vec4 body;
 flat out float K;
 void main(){
-  P=rot*pos+origin; N=rot*norm; C=tint; K=kind;
+  P=rot*pos+origin; N=rot*norm; C=tint; K=kind>=32.?3.:kind;
+  body=vec4(pos,max(0.,kind-32.)/63.);
   vec3 q=(P-eye)*view;
   gl_Position=vec4(q.xy*lens+vec2(shift*q.z,0.),q.z*1.0003-.20,q.z);
 }`;
 const sceneFrag=`#version 300 es
 precision highp float;
 in vec3 P,N,C;
+in vec4 body;
 flat in float K;
 uniform vec3 eye;
 uniform float time;
@@ -116,6 +119,17 @@ void main(){
     c+=.08*smoothstep(.065,.08,r.y)*(1.-smoothstep(.08,.19,r.y));
     if(C.r>.95 && C.b>.67) c+=.11;
     c*=.84+.16*smoothstep(.08,.52,P.y-floor(P.y/50.)*50.);
+    if(body.w>.005){
+      // Local coordinates keep paint transfer and torn lacquer fixed to the dent.
+      vec2 uv=vec2(body.x+body.z*.91,body.y+.08*body.x);
+      float tear=noise(uv*vec2(5.,85.));
+      float scuff=noise(uv*vec2(14.,31.));
+      float patchiness=.55*tear+.45*scuff;
+      float scratch=smoothstep(.71,.84,tear)*smoothstep(.36,.67,scuff);
+      float worn=smoothstep(.56,.88,patchiness+.31*body.w)*body.w;
+      vec3 steel=vec3(.16,.18,.21)+vec3(.55,.58,.59)*(scratch+.26*diffuse);
+      c=mix(c*(1.-body.w*.27),steel,clamp(worn+.31*scratch*body.w*body.w,0.,1.));
+    }
   } else if(K==4.){ c=C; }
   else if(K==5.){c=C*(1.+.13*sin(time*6.+P.x*.5));}
   else if(K==6.){c=C; color=vec4(c,.31);return;}

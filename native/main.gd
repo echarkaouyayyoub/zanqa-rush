@@ -33,6 +33,11 @@ var tile_at := -1.0
 var notice: Label
 var notice_until := 0
 var show_touch := false
+var inspect_from := ""
+var inspect_id := ""
+var inspect_angle := 0.0
+var target_angle := 0.0
+var drag_index := -1
 
 
 func _ready() -> void:
@@ -99,6 +104,8 @@ func _resize() -> void:
 		_settings()
 	elif screen == "finish":
 		_results()
+	elif screen == "inspect":
+		_inspection_ui()
 
 
 func _page(next: String) -> void:
@@ -356,7 +363,7 @@ func _network(packet: Dictionary) -> void:
 		previous = race
 		race = packet.state
 		packet_time = Time.get_ticks_msec()
-		if race.phase == "finished" and not fields.has("replay"):
+		if race.phase == "finished" and screen != "inspect" and not fields.has("replay"):
 			_results()
 
 
@@ -418,14 +425,15 @@ func _hud() -> void:
 func _pause_menu() -> void:
 	lan.input_controls({})
 	_page("pause")
-	var p := _dialog("PAUSE" if room.is_empty() else "COURSE EN COURS", 434)
+	var p := _dialog("PAUSE" if room.is_empty() else "COURSE EN COURS", 505)
 	if not room.is_empty():
 		_label("La partie continue pour les autres pilotes.",Rect2(p.x,p.y+106,488,54),20)
 	else:
 		_button("RECOMMENCER", Rect2(p.x,p.y+105,488,60),_solo)
 	_button("REPRENDRE", Rect2(p.x,p.y+180,488,60),_hud,true)
 	_button("SON ET EFFETS", Rect2(p.x,p.y+255,488,60),_settings)
-	_button("QUITTER LA COURSE", Rect2(p.x,p.y+330,488,60),_home)
+	_button("VOIR LES DÉGÂTS", Rect2(p.x,p.y+330,488,60),_inspect)
+	_button("QUITTER LA COURSE", Rect2(p.x,p.y+405,488,60),_home)
 
 
 func _time(t: float) -> String:
@@ -434,12 +442,12 @@ func _time(t: float) -> String:
 
 
 func _results() -> void:
-	var first := screen != "finish"
+	var first := screen != "finish" and not (screen == "inspect" and inspect_from == "finish")
 	_page("finish")
 	if first:
 		audio.event("finish")
 	var order: Array = sim.order(race.cars)
-	var p := _dialog("VICTOIRE !" if order[0].id == player and order[0].finish != null else "ARRIVÉE", 518)
+	var p := _dialog("VICTOIRE !" if order[0].id == player and order[0].finish != null else "ARRIVÉE", 586)
 	for i in order.size():
 		var car: Dictionary = order[i]
 		var pending := "Hors délai" if race.phase == "finished" else "En piste"
@@ -459,10 +467,87 @@ func _results() -> void:
 		_label("En attente des autres pilotes…", Rect2(p.x,p.y+354,488,60),21)
 	if race.phase == "finished":
 		fields.replay = true
-	_button("MENU PRINCIPAL",Rect2(p.x,p.y+428,488,58),_home)
+	_button("VOIR LES DÉGÂTS",Rect2(p.x,p.y+428,488,58),_inspect)
+	_button("MENU PRINCIPAL",Rect2(p.x,p.y+500,488,58),_home)
+
+
+func _inspect() -> void:
+	inspect_from = screen
+	inspect_id = player
+	_select_driver(0)
+	_inspection_ui()
+
+
+func _select_driver(step: int) -> void:
+	var i: int = race.cars.find_custom(func(c: Dictionary) -> bool: return c.id == inspect_id)
+	var car: Dictionary = race.cars[posmod(maxi(i,0)+step,race.cars.size())]
+	inspect_id = car.id
+	var zone: int = car.dents.find(car.dents.max())
+	inspect_angle = [0.83,0.47,-0.83,2.32,2.65,-2.32,1.08,1.57,2.05,-1.08,-1.57,-2.05][zone]
+	target_angle = inspect_angle
+
+
+func _close_inspection() -> void:
+	if inspect_from == "finish" or race.phase == "finished":
+		_results()
+	else:
+		_pause_menu()
+
+
+func _inspection_ui() -> void:
+	_page("inspect")
+	drag_index = -1
+	var size := _size()
+	var middle := size.x * 0.5
+	_panel(Rect2(35,27,516,90))
+	_label("ÉTAT DE LA VOITURE",Rect2(55,35,458,31),16,CYAN)
+	fields.damage = _label("",Rect2(55,66,490,40),21)
+	_button("RETOUR",Rect2(size.x-192,27,156,60),_close_inspection)
+	_button("<",Rect2(35,size.y*0.5-39,70,78),func() -> void: target_angle -= PI*0.25)
+	_button(">",Rect2(size.x-105,size.y*0.5-39,70,78),func() -> void: target_angle += PI*0.25)
+	_panel(Rect2(middle-234,size.y-118,468,91))
+	fields.driver_count = _label("",Rect2(middle-150,size.y-109,300,25),16,CYAN,false,true)
+	fields.driver_name = _label("",Rect2(middle-150,size.y-83,300,42),26,Color.WHITE,false,true)
+	fields.driver_name.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_button("<",Rect2(middle-222,size.y-105,62,65),_select_driver.bind(-1))
+	_button(">",Rect2(middle+160,size.y-105,62,65),_select_driver.bind(1))
+
+
+func _show_damage(dt: float) -> void:
+	var i: int = race.cars.find_custom(func(c: Dictionary) -> bool: return c.id == inspect_id)
+	if i < 0: # The selected peer left during a LAN session.
+		_select_driver(0)
+		i = 0
+	var car: Dictionary = race.cars[i]
+	var worst: int = car.dents.max()
+	var glass: int = car.glass.size()-car.glass.count(0)
+	var status := "Tôle enfoncée" if worst > 60 else ("Carrosserie marquée" if worst > 0 else "Carrosserie intacte")
+	if glass > 0:
+		status += " · 1 vitrage touché" if glass == 1 else " · %d vitrages touchés" % glass
+	fields.damage.text = status
+	fields.driver_count.text = "PILOTE  %d / %d" % [i+1,race.cars.size()]
+	fields.driver_name.text = car.name
+	fields.driver_name.modulate = Color(car.color)
+	inspect_angle = lerpf(inspect_angle, target_angle, 1.0-exp(-dt*13.0))
+	scenery.update_view([],{},paint,race.time,0.0,{"car":car,"angle":inspect_angle})
 
 
 func _input(e: InputEvent) -> void:
+	if screen == "inspect":
+		if e is InputEventKey and e.pressed:
+			match e.keycode:
+				KEY_LEFT: target_angle -= PI*0.25
+				KEY_RIGHT: target_angle += PI*0.25
+				KEY_UP: _select_driver(-1)
+				KEY_DOWN: _select_driver(1)
+				KEY_ESCAPE: _close_inspection()
+		elif e is InputEventScreenTouch:
+			drag_index = e.index if e.pressed else -1
+		elif e is InputEventScreenDrag and drag_index == e.index:
+			target_angle += e.relative.x*6.0/_size().x
+		elif e is InputEventMouseMotion and e.button_mask & MOUSE_BUTTON_MASK_LEFT and drag_index < 0:
+			target_angle += e.relative.x*6.0/_size().x
+		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		if e.keycode == KEY_ESCAPE:
 			if screen == "play":
@@ -497,9 +582,10 @@ func _controls() -> Dictionary:
 
 
 func _physics_process(_dt: float) -> void:
-	if screen == "finish" and room.is_empty() and race.phase != "finished":
+	var on_podium := screen == "finish" or (screen == "inspect" and inspect_from == "finish")
+	if on_podium and room.is_empty() and race.phase != "finished":
 		sim.step(race, {}, 1.0/60.0)
-		if race.phase == "finished":
+		if race.phase == "finished" and screen == "finish":
 			_results()
 		return
 	if screen != "play":
@@ -516,6 +602,9 @@ func _process(_delta: float) -> void:
 		notice.hide()
 	if race.is_empty():
 		scenery.update_view([], {}, paint)
+		return
+	if screen == "inspect":
+		_show_damage(_delta)
 		return
 	var cars: Array = race.cars
 	var view_time: float = race.time
@@ -578,4 +667,5 @@ func _notification(what: int) -> void:
 			"play": _pause_menu()
 			"pause": _hud()
 			"settings": _close_settings()
+			"inspect": _close_inspection()
 			_: _home()

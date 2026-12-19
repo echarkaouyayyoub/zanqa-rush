@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { gzipSync } from 'node:zlib';
 
 const src = name => fs.readFileSync(new URL('../src/' + name + '.js', import.meta.url), 'utf8');
-for (const name of ['sim', 'mesh', 'car', 'medina', 'world', 'effects']) {
+for (const name of ['sim', 'mesh', 'car', 'bodywork', 'damage', 'medina', 'world', 'effects']) {
   vm.runInThisContext(src(name), { filename: name + '.js' });
 }
 
@@ -28,7 +28,19 @@ for (const color of Sim.colors) {
   paints[color] = meshes.push(model) - 1;
 }
 
-const meta = Buffer.from(JSON.stringify({ world, shadow, flame, paints, count: meshes.length }));
+const glassOrigins=Array.from({length:12},(_,i)=>glassOrigin(Math.floor(i/3),i%3));
+const reference = meshes[Object.values(paints)[0]];
+const { targets, panes, anchors } = makeDamageRig(reference);
+// Native replacement uses each pane's consecutive run of triangles.
+let last = -1;
+for (const indices of panes) {
+  if (!indices.length || indices[0] <= last || indices.some((t,i)=>t!==indices[0]+i))
+    throw Error('Glass must be contiguous and ordered.');
+  last = indices.at(-1);
+}
+const meta = Buffer.from(JSON.stringify({
+  world, shadow, flame, paints, glassOrigins, anchors, panes, count: meshes.length
+}));
 const u32 = value => {
   const bytes = Buffer.alloc(4);
   bytes.writeUInt32LE(value);
@@ -47,6 +59,29 @@ for (const { data } of meshes) {
 }
 const dir = new URL('../native/generated/', import.meta.url);
 fs.mkdirSync(dir, {recursive:true});
+// ZRD1 contains 12 sparse float fields (vertex index, dx, dy, dz, wear)
+// and 4 panes × 3 damage stages × 3 strike positions in standard mesh format.
+const deformation = [Buffer.from('ZRD1')];
+function record(floats) {
+  if (!floats.length || !floats.every(Number.isFinite)) throw Error('Invalid deformation data');
+  const raw = Buffer.allocUnsafe(floats.length * 4);
+  for (let i = 0; i < floats.length; i++) raw.writeFloatLE(floats[i], i * 4);
+  deformation.push(u32(raw.length), raw);
+}
+for (const field of targets) record(field);
+for (let pane = 0; pane < 4; pane++) {
+  for (let stage = 1; stage <= 3; stage++) {
+    for (let origin = 0; origin < 3; origin++) {
+      const replacement = new Mesh(3);
+      buildDamageGlass(replacement, pane, stage, origin);
+      if (replacement.data.length % 30) throw Error('Partial window triangle');
+      record(replacement.data);
+    }
+  }
+}
+const damage = gzipSync(Buffer.concat(deformation), {level:9});
+fs.writeFileSync(new URL('damage.zrb', dir), damage);
+console.log('damage.zrb • 12 zones • 36 glass meshes • ' + damage.length + ' bytes');
 const bytes = gzipSync(Buffer.concat(blocks), {level:9});
 fs.writeFileSync(new URL('coast.zrb', dir), bytes);
 console.log('coast.zrb • ' + meshes.length + ' meshes • ' + count / 3 + ' triangles • ' + bytes.length + ' bytes');

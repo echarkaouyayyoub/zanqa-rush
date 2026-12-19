@@ -27,7 +27,7 @@ function effectBatch(driver, additive) {
 function makeEffects(driver) {
   const solid=effectBatch(driver,false),light=effectBatch(driver,true);
   const traces=[],smoke=[],debris=[],cars=new Map(),hits=new Map();
-  const sides=[-1,1],gears=[52,88,126,168,210];
+  const sides=[-1,1],gears=[52,88,126,168,210],zero=[0,0,0];
   let now=-Infinity,seed=1,eye,right,up,front;
   const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
   const depth=p=>(p[0]-eye[0])*front[0]+(p[1]-eye[1])*front[1]+(p[2]-eye[2])*front[2];
@@ -66,7 +66,31 @@ function makeEffects(driver) {
         dx:track.fx*along-track.fz*across,dz:track.fz*along+track.fx*across,
         life:(shard?.95:grind?.32:.59)*(.57+.43*random()),
         size:shard?.045+random()*.1:.012+random()*.019,angle:random()*6.28,
-        color:shard?rgb(i%2?'#b0ebff':'#172031'):rgb(i%3?'#ff8612':'#ffe55e')});
+        color:shard?rgb(i%2?'#77818e':'#1c2332'):rgb(i%3?'#ff8612':'#ffe55e')});
+    }
+  }
+  function shatter(c,p,rot,origin) {
+    const {pane,fracture,power,at}=c.impact;
+    // Start at the actual crack on this car. Rewind its travel for late packets.
+    const center=transform(glassOrigin(pane,c.origins[pane]),rot,origin);
+    const [x,h,z]=sub(center,mul([p.fx,p.slope,p.fz],c.v*(now-at)));
+    const track={x,z,y:p.y+((x-p.x)*p.fx+(z-p.z)*p.fz)*p.slope,slope:p.slope};
+    const y=h-track.y-.07;
+    const normal=transform([[0,0,-1],[0,0,1],[-1,0,0],[1,0,0]][pane],rot,zero);
+    // The laminate holds the windscreen together. Only shattered tempered
+    // glass releases a full shower of chips.
+    const broken=pane!==0&&fracture===3,force=.45+.55*power;
+    const count=Math.round((broken?30:fracture*3)*force);
+    for(let i=0;i<count;i++) {
+      const out=force*(1.1+random()*6.1),across=force*(random()*10-5);
+      const speed=c.v*(.66+.32*random());
+      const dx=p.fx*speed+normal[0]*out-normal[2]*across;
+      const dz=p.fz*speed+normal[2]*out+normal[0]*across;
+      const dy=(.9+3.6*random())*force;
+      debris.push({at,track,shard:true,glass:true,y,dy,dx,dz,along:p.fx*dx+p.fz*dz,
+        bounce:(dy+Math.sqrt(dy*dy+36*y))/18,life:.67+.32*random(),
+        size:(.025+.048*random())*(broken?1:.62),angle:random()*6.28,
+        color:rgb(i%2?'#defaff':'#7eccee')});
     }
   }
   function airborne(bit,age) {
@@ -79,9 +103,12 @@ function makeEffects(driver) {
     if(shard) {
       const a=bit.angle+age*19,s=Math.sin(a),c=Math.cos(a);
       const axis=mul(add(mul(right,c),mul(up,s)),size);
-      const edge=mul(sub(mul(up,c),mul(right,s)),size*Math.cos(1.7*a));
-      solid.quad(sub(p,axis),add(p,axis),add(p,edge),null,bit.color,opacity,10);
-      if(bit.color[2]===1&&s>.83)glow(p,.2,.12,bit.color,opacity*(s-.83)*4);
+      const tilt=Math.cos(1.7*a);
+      const edge=mul(sub(mul(up,c),mul(right,s)),size*tilt);
+      const glint=bit.glass?Math.max(0,(Math.abs(tilt)-.88)/.12):0;
+      const alpha=bit.glass?opacity*(.57+.43*glint):opacity;
+      solid.quad(sub(p,axis),add(p,axis),add(p,edge),null,bit.color,alpha,10);
+      if(glint)glow(p,.16,.08,rgb('#d1f5ff'),opacity*glint);
     } else {
       const velocity=[bit.dx,bit.dy-18*age+after*18,bit.dz];
       const offset=mul(velocity,Math.min(.025,age+.008));
@@ -89,7 +116,7 @@ function makeEffects(driver) {
       glow(p,size*3,size*3,bit.color,.74*opacity);
     }
   }
-  function vehicle({c,p,origin,rot}) {
+  function vehicle({c,p,origin,rot,mounts}) {
     const at=(x,y,z)=>transform([x,y,z],rot,origin);
     const key=c.id??c.slot,hit=c.impact;
     let state=cars.get(key);
@@ -97,12 +124,18 @@ function makeEffects(driver) {
       state={sample:-Infinity,time:now,pop:-Infinity,damage:-Infinity,gear:0};
       cars.set(key,state);
     }
-    // One contact burst per shared event, but each damaged engine smokes.
+    // One shared metal contact. Each car can independently shed glass and smoke.
     if(hit&&now>=hit.at&&now-hit.at<1.5) {
-      if(!hits.has(hit.id)) {
+      let contact=hits.get(hit.id);
+      if(!contact) {
         const track=Sim.point(hit.s,hit.x);
-        hits.set(hit.id,{at:hit.at,power:hit.power,track});
+        contact={at:hit.at,power:hit.power,track,glass:new Set()};
+        hits.set(hit.id,contact);
         burst(track,hit.at,c.v,hit.power,hit.kind==='wall'?hit.side:0);
+      }
+      if(now-hit.at<=.36&&hit.fracture>0&&hit.pane>=0&&!contact.glass.has(key)) {
+        contact.glass.add(key);
+        shatter(c,p,rot,origin);
       }
       if(hit.power>=.7)state.damage=hit.at;
     }
@@ -137,27 +170,36 @@ function makeEffects(driver) {
     state.time=now;
     state.gas=throttle;
     const pulse=.82+.18*Math.sin(49*now+3*c.slot);
+    // Both halves of the brake strip meet on the centre rear panel.
+    let joint;
+    if(c.brake) {
+      const mid=[0,.702,2.217];
+      const offset=c.dents?.[4]?mul(crushZone(...mid,4),c.dents[4]/100):zero;
+      joint=at(...add(mid,offset));
+    }
     for(const side of sides) {
-      const x=side*.645;
-      if(c.brake) {
+      const i=side<0?0:1,x=side*.645;
+      if(c.brake&&!(c.dents?.[3+2*i]>65)) {
+        const [dx,dy,dz]=mounts?.[i]??zero;
         const red=rgb('#ff1622');
-        streak(at(0,.702,2.217),at(.87*side,.67,2.217),.024,red,.91,10);
-        glow(at(x,.68,2.25),.53,.22,red,.74);
-        reflection(at,x,2.69,.58,1.07,red,.21);
+        streak(joint,at(.87*side+dx,.67+dy,2.217+dz),.024,red,.91,10);
+        glow(at(x+dx,.68+dy,2.25+dz),.53,.22,red,.74);
+        reflection(at,x+dx,2.69+dz,.58,1.07,red,.21);
       }
       if(!throttle&&!pop&&!c.boost)continue;
+      const [dx,dy,dz]=mounts?.[i+2]??zero;
       if(sample&&throttle&&!c.boost&&!slide)
-        puff(at(x,.285,2.39),p,c.v*.59-2,.31,rgb('#b6cadc'),.19,.33);
+        puff(at(x+dx,.285+dy,2.39+dz),p,c.v*.59-2,.31,rgb('#b6cadc'),.19,.33);
       const flame=c.boost?rgb('#31cfff'):rgb('#ff6b18');
       const length=c.boost?1.61*pulse:pop*.72;
       for(const pipe of [.562,.729]) {
-        const nozzle=at(side*pipe,.28,2.29);
+        const nozzle=at(side*pipe+dx,.28+dy,2.29+dz);
         glow(nozzle,.1,.1,flame,c.boost||pop?.97:.43*pulse);
-        if(length)streak(at(side*pipe,.28,2.29+length),nozzle,.108,flame,.99);
+        if(length)streak(at(side*pipe+dx,.28+dy,2.29+dz+length),nozzle,.108,flame,.99);
       }
       if(length) {
-        glow(at(x,.28,2.57),.46,.32,flame,c.boost?.63:.56*pop);
-        reflection(at,x,2.8,.65,1.27,flame,c.boost?.46*pulse:.26*pop);
+        glow(at(x+dx,.28+dy,2.57+dz),.46,.32,flame,c.boost?.63:.56*pop);
+        reflection(at,x+dx,2.8+dz,.65,1.27,flame,c.boost?.46*pulse:.26*pop);
       }
     }
   }
@@ -180,8 +222,9 @@ function makeEffects(driver) {
         glow(xyz(hit.track,.59),size,size*.74,rgb('#ff8e22'),fade(age,.14));
       }
     }
-    // Oldest first. Caps also hold during four simultaneous pile-ups.
-    for(const [pool,limit,life] of [[traces,144,3],[smoke,112,1.1],[debris,176,1]]) {
+    // Room for two simultaneous metal impacts and all four panes. Even if
+    // every particle is a triangle, 288 marks + 112 puffs + 109 quads fit.
+    for(const [pool,limit,life] of [[traces,144,3],[smoke,112,1.1],[debris,218,1]]) {
       let n=Math.max(0,pool.length-limit);
       while(n<pool.length&&now-pool[n].at>=life)n++;
       if(n)pool.splice(0,n);

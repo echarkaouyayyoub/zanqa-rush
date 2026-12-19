@@ -2,15 +2,30 @@
 
 Jeu de course arcade 3D multijoueur en réseau local. **La Corniche** est un tracé original de 1,91 km inspiré d’El Jadida. On longe l’Atlantique avant de franchir les remparts et une galerie imaginaire. Le dessin des rues est fictif.
 
-## Son et effets · 0.2
+## Carrosserie et vitres · 0.3
+
+Choisir **Voir les dégâts** dans la pause ou au classement. Les boutons autour du nom changent de pilote. Les flèches à l’écran et le glissement sur la voiture permettent de tourner autour du modèle. Au clavier, utiliser gauche et droite pour le faire pivoter, haut et bas pour changer de pilote. En solo, la course reste en pause pendant l’inspection. En réseau, elle continue.
+
+La vitesse de rapprochement et la position du contact déterminent les dégâts. Chaque voiture conserve son propre état pendant toute la course, y compris les voitures contrôlées par le jeu. La revanche restaure les carrosseries et les vitres.
+
+| Impact | Effets possibles |
+| --- | --- |
+| Frôlement | Bruit de contact et étincelles sans déformation durable pour les touches légères |
+| Choc sur une aile ou une portière | Enfoncement local, rayures et fissures sur le vitrage voisin |
+| Percussion arrière | Capot et pare-brise de la voiture qui percute, pare-chocs et lunette arrière de celle qui est percutée |
+| Choc violent ou répété | Tôle pliée, pare-brise feuilleté étoilé, éclats et ouverture dans les autres vitres |
+
+Le modèle arcade déforme les sommets du coupé sur douze zones à partir de la forme d’origine. Les roues restent rigides. Chaque vitrage dispose de trois niveaux de dégâts et de trois points de départ des fractures. Le volume de collision et les performances du moteur restent constants après la brève perte de contrôle.
+
+## Son et effets
 
 Ouvrir **Réglages** sur l’accueil Godot ou l’icône des curseurs dans le navigateur. Pendant une course, ouvrir **Pause → Son et effets**. Trois curseurs règlent le volume des moteurs, celui de la route et des effets, et les secousses de caméra. Mettre le troisième à zéro supprime les secousses. Les préférences sont enregistrées sur chaque appareil.
 
 - **Moteurs.** Les rapports changent avec la vitesse. Les moteurs des concurrents se déplacent de gauche à droite et s’atténuent avec la distance. Dans la galerie, on entend des réflexions supplémentaires.
 - **Chaussée.** Les pneus crissent au freinage ou en dérapage. Longer le bord rouge et blanc fait vibrer les roues. Un frottement prolongé produit un raclement et des étincelles.
-- **Accidents.** Un accrochage latéral repousse les voitures. Une percussion arrière transmet une partie de la vitesse. Un choc violent coupe la nitro et réduit la direction pendant une demi-seconde au maximum. La fumée, les éclats et les traces de pneus disparaissent ensuite. Les dégâts sont temporaires.
+- **Accidents.** Un accrochage latéral repousse les voitures. Une percussion arrière transmet une partie de la vitesse. Un choc violent coupe la nitro et réduit la direction pendant une demi-seconde au maximum. La fumée, les éclats et les traces de pneus disparaissent ensuite.
 
-En réseau, l’hôte calcule les chocs. Les deux voitures impliquées reçoivent le même identifiant pour éviter de jouer deux fois le son. Tous les pilotes doivent utiliser la version 0.2 du même client. Après une mise à jour du serveur web, le redémarrer et recharger les pages ouvertes.
+En réseau, l’hôte calcule les chocs. Les deux voitures impliquées reçoivent le même identifiant pour éviter de jouer deux fois le son. Tous les pilotes doivent utiliser la version 0.3 du même client. Après une mise à jour du serveur web, le redémarrer et recharger les pages ouvertes.
 
 ## Version native Godot
 
@@ -66,6 +81,7 @@ godot --headless --path native --script res://tests/test_lan.gd
 godot --headless --path native --script res://tests/test_app.gd
 godot --headless --path native --script res://tests/test_sound.gd
 godot --headless --path native --script res://tests/test_effects.gd
+godot --headless --path native --script res://tests/test_damage.gd
 ```
 
 Pour un essai manuel, dépasser un concurrent sur chaque côté, frôler une bordure puis déraper contre elle. Vérifier que le son suit le côté du contact et que la revanche commence sans débris ni ancien choc. Comparer la galerie et la corniche au casque, puis sur les haut-parleurs du téléphone.
@@ -76,6 +92,7 @@ Les [profils d’export](native/export_presets.cfg) ciblent les trois plateforme
 
 - `node --test tests/*.test.mjs` vérifie la simulation, les géométries, la programmation Web Audio simulée, le parcours d’interface simulé et les échanges réseau sur la boucle locale.
 - `src/sim.js` contient la conduite à pas fixe de 60 Hz, la piste et les adversaires.
+- `src/bodywork.js`, `src/car.js` et `src/damage.js` définissent les déformations et les vitrages. La commande `node tools/bake.mjs` produit également `damage.zrb` pour Godot. La version native reprend ces mêmes formes dans `native/damage.gd`.
 - `src/renderer.js`, `src/shaders.js`, `src/world.js`, `src/medina.js` et `src/car.js` produisent la scène 3D et le coupé original ZR-27.
 - `src/audio.js` et `native/sound.gd` synthétisent les sons sans échantillons externes. Les particules sont générées par `src/effects.js` et `native/effects.gd`. Les polices Barlow Condensed et Space Grotesk sont accompagnées de leurs licences dans `fonts/`.
 - [Choix du moteur et des langages](docs/choix-techniques.md) · [Conception et tests de jeu](docs/game-design.md) · [Réseau, Bluetooth et cartographie](docs/recherche.md).

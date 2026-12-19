@@ -55,6 +55,16 @@
     <div><button data-key="drift">Drift</button><button data-key="nitro">Nitro</button><button data-key="brake">Frein</button><button data-key="gas">Gaz</button></div>
   </div>
 </section>
+<section id="inspection" hidden aria-label="Inspection des dégâts">
+  <div id="condition"><small>État de la voiture</small><b id="bodyStatus"></b></div>
+  <button id="closeInspect" class="btn">Retour</button>
+  <button class="btn" id="spinLeft" aria-label="Pivoter à gauche">‹</button>
+  <button class="btn" id="spinRight" aria-label="Pivoter à droite">›</button>
+  <div id="drivers"><button class="btn" id="prevDriver" aria-label="Pilote précédent">‹</button>
+    <div><small id="driverCount"></small><b id="driverName"></b></div>
+    <button class="btn" id="nextDriver" aria-label="Pilote suivant">›</button>
+  </div>
+</section>
 <div id="overlay" hidden>
   <section class="panel" id="settings" hidden>
     <small>ZR–27　 /　 Réglages</small>
@@ -108,6 +118,7 @@
     <h2 id="stopTitle">Pause</h2>
     <p id="stopHint">Vise les losanges turquoise pour recharger la nitro.</p>
     <button id="resume" class="btn primary">Reprendre</button>
+    <button class="btn" id="inspectRace">Voir les dégâts</button>
     <button class="btn" id="tuneRace">Son et effets</button>
     <button id="restart" class="btn">Recommencer</button>
     <button class="flat back">Quitter la course</button>
@@ -116,6 +127,7 @@
     <small>Classement　 /　 La Corniche</small><h2 id="outcome">Arrivée</h2>
     <div id="scores"></div><p id="record"></p>
     <button id="again" class="btn primary">Revanche</button>
+    <button class="btn" id="inspectFinish">Voir les dégâts</button>
     <button class="flat back">Menu principal</button>
   </section>
   <section class="panel" id="errorPanel" hidden><h2>Oups !</h2><p id="failure"></p><button class="btn primary" id="reload">Recharger</button></section>
@@ -124,6 +136,8 @@
 <script src="src/sim.js"></script>
 <script src="src/mesh.js"></script>
 <script src="src/car.js"></script>
+<script src="src/bodywork.js"></script>
+<script src="src/damage.js"></script>
 <script src="src/medina.js"></script>
 <script src="src/world.js"></script>
 <script src="src/shaders.js"></script>

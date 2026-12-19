@@ -7,7 +7,7 @@ const MAX_PARTICLES := 224
 const MAX_MARKS := 224
 const MARK_LIFE := 3.0
 const HIT_WINDOW := 0.36
-enum Kind { SPARK, SHARD, SMOKE, FLASH }
+enum Kind { SPARK, SHARD, GLASS, SMOKE, FLASH }
 
 
 class Batch extends MultiMeshInstance3D:
@@ -64,6 +64,18 @@ class Particle:
 	var velocity: Vector3
 	var size: float
 	var tint: Color
+	var bounce: float
+	var road_speed: float
+
+	# Ballistic motion relative to the graded road, with one damped bounce.
+	func chip_position(age: float) -> Vector3:
+		var fall := minf(age, bounce)
+		var after := age - fall
+		var travel := fall + after * 0.5
+		var center := origin + velocity * travel
+		center.y = origin.y + road_speed * travel + fall * (velocity.y - 9.0 * fall)
+		center.y += maxf(0.0, after * ((18.0 * fall - velocity.y) * 0.33 - 9.0 * after))
+		return center
 
 
 class Mark:
@@ -76,6 +88,7 @@ class Mark:
 var _light: Batch
 var _surface: Batch
 var _sim: RefCounted
+var _glass_origins := PackedVector3Array()
 var _now := -INF
 var _view: Transform3D
 var _random := RandomNumberGenerator.new()
@@ -85,8 +98,10 @@ var _particles: Array[Particle] = []
 var _marks: Array[Mark] = []
 
 
-func setup(parent: Node3D, sim: RefCounted) -> void:
+func setup(parent: Node3D, sim: RefCounted, glass_origins: Array) -> void:
 	_sim = sim
+	for point: Array in glass_origins:
+		_glass_origins.append(Vector3(point[0], point[1], point[2]))
 	_surface = Batch.new(parent, preload("res://effects_surface.gdshader"), 1, MAX_MARKS + MAX_PARTICLES)
 	_light = Batch.new(parent, preload("res://effects_light.gdshader"), 2, MAX_PARTICLES + 64)
 
@@ -110,11 +125,11 @@ func begin_frame(now: float, view: Transform3D) -> void:
 	_now = now
 	_view = view
 	for id in _seen.keys():
-		if now - _seen[id] > HIT_WINDOW:
+		if now - _seen[id].at > HIT_WINDOW:
 			_seen.erase(id)
 
 
-func _emit(kind: Kind, at: float, origin: Vector3, velocity: Vector3, life: float, size: float, tint: Color) -> void:
+func _emit(kind: Kind, at: float, origin: Vector3, velocity: Vector3, life: float, size: float, tint: Color) -> Particle:
 	var p: Particle = _particles.pop_front() if _particles.size() >= MAX_PARTICLES else Particle.new()
 	p.kind = kind
 	p.at = at
@@ -124,6 +139,7 @@ func _emit(kind: Kind, at: float, origin: Vector3, velocity: Vector3, life: floa
 	p.size = size
 	p.tint = tint
 	_particles.append(p)
+	return p
 
 
 func _sparks(at: float, contact: Dictionary, speed: float, wall: float, power: float, grind := false) -> void:
@@ -145,8 +161,35 @@ func _sparks(at: float, contact: Dictionary, speed: float, wall: float, power: f
 			var amber := Color(1.0, _random.randf_range(0.28, 0.74), 0.035)
 			_emit(Kind.SPARK, at, origin, v, _random.randf_range(0.19, 0.54) * force, _random.randf_range(0.055, 0.12), amber)
 		else:
-			var tint := Color("bdf7ff") if i % 2 else Color("1c2332")
+			var tint := Color("77818e") if i % 2 else Color("1c2332")
 			_emit(Kind.SHARD, at, origin, v * 0.86, _random.randf_range(0.53, 0.92), _random.randf_range(0.09, 0.24), tint)
+
+
+func _glass(car: Dictionary, pose: Transform3D, hit: Dictionary, age: float) -> void:
+	# Baked crack centres include the slope and taper of each pane. Rewind the
+	# car's travel for a late network frame, then let the chips move freely.
+	var pane: int = hit.pane
+	var index: int = pane * 3 + car.origins[pane]
+	var road: Dictionary = _sim.point(car.s, car.x)
+	var forward := Vector3(road.fx, 0.0, road.fz)
+	var origin: Vector3 = pose * _glass_origins[index] - Vector3(road.fx, road.slope, road.fz) * (car.v * age)
+	var ground: float = road.y + 0.055 + (origin - pose.origin).dot(forward) * road.slope
+	var normal: Vector3 = pose.basis * [Vector3.FORWARD, Vector3.BACK, Vector3.LEFT, Vector3.RIGHT][pane]
+	var tangent := normal.cross(Vector3.UP)
+	# The laminate holds a ruined windscreen together. Only the tempered
+	# windows release a full shower, and only on the final fracture.
+	var broken: bool = pane != 0 and hit.fracture == 3
+	var force: float = 0.45 + 0.55 * hit.power
+	var count := roundi((30 if broken else hit.fracture * 3) * force)
+	for i in count:
+		var launch := normal * _random.randf_range(1.1, 7.2) + tangent * _random.randf_range(-5.0, 5.0)
+		var v: Vector3 = forward * (car.v * _random.randf_range(0.66, 0.98)) + launch * force
+		v.y = _random.randf_range(0.9, 4.5) * force
+		var size := _random.randf_range(0.05, 0.145) * (1.0 if broken else 0.62)
+		var tint := Color("defaff") if i % 2 else Color("7eccee")
+		var chip := _emit(Kind.GLASS, hit.at, origin, v, _random.randf_range(0.67, 0.99), size, tint)
+		chip.road_speed = forward.dot(v) * road.slope
+		chip.bounce = (v.y + sqrt(v.y * v.y + 36.0 * (origin.y - ground))) / 18.0
 
 
 func _contacts(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
@@ -159,10 +202,16 @@ func _contacts(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 	if hit == null or hit.at > _now:
 		return
 	var age: float = _now - hit.at
-	if age <= HIT_WINDOW and not _seen.has(hit.id):
-		_seen[hit.id] = hit.at
-		var wall: float = hit.side if hit.kind == "wall" else 0.0
-		_sparks(hit.at, _sim.point(hit.s, hit.x), car.v, wall, hit.power)
+	if age <= HIT_WINDOW:
+		if not _seen.has(hit.id):
+			_seen[hit.id] = {"at": hit.at, "glass": 0}
+			var wall: float = hit.side if hit.kind == "wall" else 0.0
+			_sparks(hit.at, _sim.point(hit.s, hit.x), car.v, wall, hit.power)
+		# One metal contact, but either or both cars can lose glass.
+		var slot := 1 << int(car.slot)
+		if hit.get("fracture", 0) > 0 and hit.get("pane", -1) >= 0 and not (_seen[hit.id].glass & slot):
+			_seen[hit.id].glass |= slot
+			_glass(car, pose, hit, age)
 	if hit.power >= 0.7 and age < 1.5 and _now >= e.next_smoke:
 		e.next_smoke = _now + 0.068
 		var hood := pose * Vector3(hit.side * 0.57, 0.86, -1.39)
@@ -200,7 +249,7 @@ func _tyres(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 			_emit(Kind.SMOKE, _now, rear + axle * side + Vector3.UP * 0.2, v, 0.62, 1.72, Color(0.8, 0.84, 0.9, 0.41))
 
 
-func _engine(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
+func _engine(car: Dictionary, pose: Transform3D, e: Emitter, mounts: PackedVector3Array) -> void:
 	var speed: float = car.v * 3.6
 	var gear := e.gear
 	while e.gear < Sound.GEARS.size() - 1 and speed >= Sound.GEARS[e.gear]:
@@ -215,17 +264,20 @@ func _engine(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 	var pop := maxf(0.0, (e.pop_until - _now) / Sound.SHIFT_TIME)
 	var pulse := 0.8 + 0.2 * sin(79.0 * _now + car.slot * 1.8)
 	var b := pose.basis
-	for side: float in [-1.0, 1.0]:
-		var pipe := pose * Vector3(0.645 * side, 0.28, 2.31)
-		if car.get("brake", false):
-			var lamp := pose * Vector3(0.65 * side, 0.675, 2.23)
+	for i in 2:
+		var side := i * 2.0 - 1.0
+		var exhaust := mounts[2 + i] if not mounts.is_empty() else Vector3.ZERO
+		var pipe := pose * (Vector3(0.645 * side, 0.28, 2.31) + exhaust)
+		if car.get("brake", false) and (not car.has("dents") or car.dents[3 + i * 2] <= 65):
+			var light := mounts[i] if not mounts.is_empty() else Vector3.ZERO
+			var lamp := pose * (Vector3(0.65 * side, 0.675, 2.23) + light)
 			_light.quad(lamp, b.x * 0.99, b.y * 0.36, Color(1, 0.045, 0.025, 0.85))
 			_light.quad(lamp, b.x * 0.52, b.y * 0.08, Color(1, 0.59, 0.42))
-			_light.quad(pipe - b.y * 0.28, b.x * 1.3, b.z * 1.85, Color(1, 0.04, 0.01, 0.29))
+			_light.quad(lamp - b.y * (0.675 + light.y) + b.z * 0.08, b.x * 1.3, b.z * 1.85, Color(1, 0.04, 0.01, 0.29))
 		if car.boost:
 			var blue := Color(0.05, 0.77, 1, 0.67 * pulse)
 			_light.quad(pipe + b.z * 0.61, b.x * 0.61, b.z * 2.1, blue)
-			_light.quad(pipe + b.z * 0.51 - b.y * 0.28, b.x * 1.66, b.z * 3.8, Color(0.07, 0.66, 1, 0.37))
+			_light.quad(pipe + b.z * 0.51 - b.y * (0.28 + exhaust.y), b.x * 1.66, b.z * 3.8, Color(0.07, 0.66, 1, 0.37))
 			_light.quad(pipe, b.x * 0.69, b.y * 0.53, blue)
 		if gas or pop > 0.0:
 			for x: float in [-0.0835, 0.0835]:
@@ -237,11 +289,13 @@ func _engine(car: Dictionary, pose: Transform3D, e: Emitter) -> void:
 					_light.quad(tip + jet * 0.5, -jet, b.x * 0.29, orange, 1.0)
 	if gas and not car.boost and car.v < 15.0 and _now >= e.next_fume:
 		e.next_fume = _now + 0.11
-		var origin := pose * Vector3(0.645 if _random.randf() < 0.5 else -0.645, 0.28, 2.38)
+		var i := _random.randi_range(0, 1)
+		var offset := mounts[2 + i] if not mounts.is_empty() else Vector3.ZERO
+		var origin := pose * (Vector3(0.645 if i else -0.645, 0.28, 2.38) + offset)
 		_emit(Kind.SMOKE, _now, origin, b.z * 3.4 + Vector3.UP * 0.6, 0.33, 0.81, Color(0.73, 0.79, 0.88, 0.18))
 
 
-func racer(car: Dictionary, pose: Transform3D) -> void:
+func racer(car: Dictionary, pose: Transform3D, mounts := PackedVector3Array()) -> void:
 	if car.finish != null or _now < 0.0:
 		return
 	var slot: int = car.slot
@@ -250,7 +304,7 @@ func racer(car: Dictionary, pose: Transform3D) -> void:
 	var e := _emitters[slot]
 	_contacts(car, pose, e)
 	_tyres(car, pose, e)
-	_engine(car, pose, e)
+	_engine(car, pose, e, mounts)
 	e.last = _now
 
 
@@ -277,10 +331,19 @@ func submit() -> void:
 			Kind.SMOKE:
 				var width := p.size * (0.31 + 0.89 * sqrt(t))
 				_surface.quad(center, _view.basis.x * width, _view.basis.y * width, tint)
+			Kind.GLASS:
+				center = p.chip_position(age)
+				var spin := Basis(Vector3(0.36, 0.8, 0.48).normalized(), age * 25.0 + p.size * 143.0)
+				var glint := smoothstep(0.88, 1.0, absf(spin.z.dot(_view.basis.z)))
+				if glint > 0.0:
+					_light.quad(center, _view.basis.x * 0.32, _view.basis.y * 0.16, Color(0.82, 0.96, 1, glint * tint.a))
+				tint.a *= 0.57 + 0.43 * glint
+				_surface.quad(center, spin.x * p.size, spin.y * p.size * 0.8, tint, 0.5)
 			Kind.SHARD, Kind.SPARK:
 				# Ballistic arc in the local road plane, then settle on the tarmac.
 				center.y = maxf(p.origin.y - 0.39, center.y - 12.0 * age * age)
 				if p.kind == Kind.SHARD:
+					tint.a = minf(1.0, 4.0 * (1.0 - t))
 					var spin := Basis(Vector3(0.36, 0.8, 0.48).normalized(), age * 21.0 + p.size * 93.0)
 					_surface.quad(center, spin.x * p.size, spin.y * p.size * 0.72, tint, 0.5)
 				else:

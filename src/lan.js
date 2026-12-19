@@ -71,6 +71,21 @@
     }
   }
 
+  // An older server can still stream impact events without persistent damage.
+  function damageArray(values, length, max) {
+    return Array.isArray(values) && values.length === length
+      && values.every(n => Number.isInteger(n) && n >= 0 && n <= max);
+  }
+
+  function compatibleCar(car) {
+    const hit = car?.impact;
+    return damageArray(car?.dents, 12, 100) && damageArray(car.glass, 4, 3)
+      && damageArray(car.origins, 4, 2)
+      && (hit === null || (Number.isInteger(hit?.zone) && hit.zone >= 0 && hit.zone < 12
+        && Number.isInteger(hit.pane) && hit.pane >= -1 && hit.pane < 4
+        && Number.isInteger(hit.fracture) && hit.fracture >= 0 && hit.fracture <= 3));
+  }
+
   async function consume(session, reader, ready) {
     const utf8 = new TextDecoder();
     let buffer = '';
@@ -95,7 +110,8 @@
           }, 1000);
           ready();
         }
-        if (frame.state && !Number.isInteger(frame.state.impactSeq)) {
+        if (frame.state && (!Number.isInteger(frame.state.impactSeq)
+            || !Array.isArray(frame.state.cars) || !frame.state.cars.every(compatibleCar))) {
           reset(session);
           Lan.onerror('Versions incompatibles. Redémarre le serveur et recharge le jeu sur chaque appareil.');
           return;
