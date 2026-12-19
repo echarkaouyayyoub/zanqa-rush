@@ -381,7 +381,7 @@
     if (audible) {
       mixer();
       const s = me.s - Math.floor(me.s / length) * length;
-      smooth(mix.wet.gain, s >= 765 && s < 940 ? 1 : 0, .078);
+      smooth(mix.wet.gain, me.cityX === undefined && s >= 765 && s < 940 ? 1 : 0, .078);
     }
     incident(me, me, time, length, audible);
     for (const c of cars) {

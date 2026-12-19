@@ -453,7 +453,7 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float) -> void
 		return
 
 	var s := fposmod(me.s, length)
-	var gallery := smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s))
+	var gallery := 0.0 if me.has("cityX") else smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s))
 	_tunnel.wet = lerpf(_tunnel.wet, 0.40 * gallery, _blend)
 	var speed := clampf(me.v * 3.6, 0.0, 260.0)
 	var gas: bool = me.get("gas", false) or me.boost
