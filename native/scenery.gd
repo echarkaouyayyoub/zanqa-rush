@@ -8,6 +8,7 @@ const SKY := preload("res://coast_sky.gdshader")
 const ART := "res://generated/coast.zrb"
 
 var _sim: RefCounted
+var _effects := preload("res://effects.gd").new()
 var _camera := Camera3D.new()
 var _groups: Array[Node3D] = []
 var _locations := PackedFloat32Array()
@@ -106,10 +107,11 @@ func setup(sim: RefCounted) -> void:
 	_camera.environment = environment
 	add_child(_camera)
 	_camera.current = true
+	_effects.setup(self, sim)
 	update_view([], {}, _sim.colors[0])
 
 
-func _draw_car(slot: int, c: Dictionary) -> void:
+func _draw_car(slot: int, c: Dictionary, race_time := 0.0) -> Transform3D:
 	var model_index := int(_paints.get(c.color, _default_paint))
 	if slot == _cars.size():
 		var chassis := Node3D.new()
@@ -123,14 +125,39 @@ func _draw_car(slot: int, c: Dictionary) -> void:
 	if body.mesh != _models[model_index]:
 		body.mesh = _models[model_index]
 	root.visible = true
-	root.get_child(2).visible = c.get("boost", false)
+	var flame: MeshInstance3D = root.get_child(2)
+	flame.visible = c.get("boost", false)
+	if flame.visible:
+		# Scale from the exhaust tips, keeping all four jets attached to the pipes.
+		var reach := 1.32 + 0.24 * sin(race_time * 79.0 + c.slot * 1.8)
+		flame.scale.z = reach
+		flame.position.z = 2.29 * (1.0 - reach)
 	var p: Dictionary = _sim.point(c.s, c.x)
 	var yaw: float = p.yaw - c.turn * (0.34 if c.get("drift", false) else 0.09) - c.vx * 0.009
+	yaw += c.get("yawKick", 0.0)
 	var rot := Basis(Vector3.UP, yaw) * Basis(Vector3.RIGHT, atan(p.slope))
 	root.transform = Transform3D(rot, Vector3(p.x, p.y + 0.043, p.z))
+	return root.transform
 
 
-func update_view(cars: Array, player: Dictionary, paint: String) -> void:
+func _camera_kick(car: Dictionary, road: Dictionary, now: float, shake: float) -> Vector3:
+	var kick: Vector3 = Vector3.UP * (0.024 * car.get("grind", 0.0) * sin(now * 73.0))
+	var hit = car.get("impact")
+	if hit != null:
+		var age: float = now - hit.at
+		var duration: float = 0.16 + 0.18 * hit.power
+		if age >= 0.0 and age < duration:
+			var envelope: float = hit.power * pow(1.0 - age / duration, 2)
+			var side: float = hit.side if hit.side else 0.35
+			var right := Vector3(-road.fz, 0, road.fx)
+			var forward := Vector3(road.fx, 0, road.fz)
+			kick -= right * (envelope * 0.18 * side * cos(age * 55.0))
+			kick.y += envelope * 0.12 * cos(age * 72.0)
+			kick -= forward * (envelope * 0.16 * hit.end * cos(age * 31.0))
+	return kick * clampf(shake, 0.0, 1.0)
+
+
+func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.0, shake := 0.7) -> void:
 	if _paints.is_empty():
 		return
 	var size := get_viewport().get_visible_rect().size
@@ -142,6 +169,7 @@ func update_view(cars: Array, player: Dictionary, paint: String) -> void:
 	var target: Vector3
 	var visible_count := 0
 	if player.is_empty():
+		_effects.clear()
 		progress = 54.0
 		var point: Dictionary = _sim.point(progress, -1.1)
 		var center := Vector3(point.x, point.y, point.z)
@@ -152,26 +180,31 @@ func update_view(cars: Array, player: Dictionary, paint: String) -> void:
 		var half_width := (0.69 if aspect > 1.05 else 0.422) * 0.1
 		var shift := -0.302 * half_width if aspect > 1.05 else 0.0
 		_camera.set_frustum(half_width * 2.0 / aspect, Vector2(shift, 0.0), 0.1, 950.0)
+		_camera.look_at_from_position(eye, target, Vector3.UP)
 		_draw_car(0, {"s": progress, "x": -1.1, "turn": 0.0, "vx": 0.0, "color": paint})
 		visible_count = 1
 	else:
 		progress = player.s
 		var p: Dictionary = _sim.point(progress, player.x)
-		var shake := 0.064 * cos(73.0 * time) if player.wall > 0.24 else 0.0
 		var distance: float = 7.65 + player.v * 0.012
 		eye = Vector3(p.x - p.fx * distance + p.fz * player.turn * 0.44,
-			p.y + 3.31 - p.slope * distance + shake, p.z - p.fz * distance - p.fx * player.turn * 0.44)
+			p.y + 3.31 - p.slope * distance, p.z - p.fz * distance - p.fx * player.turn * 0.44)
+		eye += _camera_kick(player, p, race_time, shake)
 		var ahead: Dictionary = _sim.point(progress + 9.0, player.x * 0.86)
 		target = Vector3(ahead.x, ahead.y + 0.94, ahead.z)
 		var fov := 57.0 + minf(player.v, 60.0) * 0.11 + (5.0 if player.boost else 0.0)
 		_camera.set_perspective(fov * (1.2 if aspect < 1.0 else 1.0), 0.1, 950.0)
+		_camera.look_at_from_position(eye, target, Vector3.UP)
+		_effects.begin_frame(race_time, _camera.transform)
 		for car: Dictionary in cars:
 			var gap := wrapf(car.s - progress, -length * 0.5, length * 0.5)
 			if car.id != player.id and (car.finish != null or gap < -260.0 or gap > 320.0):
 				continue
-			_draw_car(visible_count, car)
+			var pose := _draw_car(visible_count, car, race_time)
+			if gap > -24.0 and gap < 135.0:
+				_effects.racer(car, pose)
 			visible_count += 1
-	_camera.look_at_from_position(eye, target, Vector3.UP)
+		_effects.submit()
 	for i in range(visible_count, _cars.size()):
 		_cars[i].visible = false
 	for i in _groups.size():
