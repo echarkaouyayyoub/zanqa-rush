@@ -37,7 +37,7 @@ test('All roster models carry original geometry, distinct dimensions and real ax
 test('Upgraded stock skins stay within the triangle budget, with nondegenerate faces and joined glass normals',()=>{
   for(const id of ids.slice(1)){
     const m=stock.get(id),normal=(t,k)=>m.data.slice(t*30+k*10+3,t*30+k*10+6);
-    assert.ok(m.data.length/30<=9000,id+' exceeds stock triangle budget');
+    assert.ok(m.data.length/30<=10000,id+' exceeds stock triangle budget');
     for(let t=0;t<m.data.length/30;t++){
       const [a,b,c]=[0,1,2].map(k=>xyz(m,t,k));
       const [u,v]=[b,c].map(q=>q.map((x,k)=>x-a[k]));
@@ -95,4 +95,23 @@ test('Garage cache switches silhouettes, not only paints, with same slot and dam
   const golf=car(driverCar);assert.equal(car({...driverCar}),golf);
   driverCar.model='m3';const bmw=car(driverCar);assert.notEqual(bmw.body.index,golf.body.index);assert.notEqual(bmw.flame.length,golf.flame.length);
   driverCar.dents.fill(0);driverCar.glass.fill(0);assert.equal(car(driverCar).stock.model,'m3');driverCar.model='mustang';assert.equal(car(driverCar).stock.model,'mustang');
+});
+
+test('Open production rims carry individual brake rotors and stationary calipers at all four hubs',()=>{
+  for(const id of ids.slice(1)){
+    const m=stock.get(id),sp=carSpec(id),wheelMeshes=new Map();
+    for(const t of m.wheels){
+      const p=xyz(m,t,0),side=Math.sign(p[0]),axle=p[2]<0?carFrontWheel(id):carRearWheel(id);
+      const key=side+':'+Math.sign(axle[2]),d=Math.abs(p[0])-axle[0],r=Math.hypot(p[1]-axle[1],p[2]-axle[2]);
+      const k=m.data[t*30+9],info=wheelMeshes.get(key)||{rotor:0,caliper:0,barrel:0};
+      if(k===14 && d>sp.tread*.025 && d<sp.tread*.18 && r>sp.radius*.3 && r<sp.radius*.65)info.rotor++;
+      if(k===15)info.caliper++;
+      if(k===14 && d<-sp.tread*.25 && r>sp.radius*.67)info.barrel++;
+      wheelMeshes.set(key,info);
+    }
+    assert.equal(wheelMeshes.size,4);
+    for(const [key,info] of wheelMeshes){
+      assert.ok(info.rotor>20 && info.caliper>0 && info.barrel>20,id+' missing wheel components '+key+' '+JSON.stringify(info));
+    }
+  }
 });

@@ -1062,11 +1062,22 @@ function buildProductionCar(m,paint,id) {
       }
       lathe([[R*.975,-c.tread*.5],[R,-c.tread*.32],[R,c.tread*.32],[R*.975,c.tread*.47],[R*.90,c.tread*.52],[R*.815,c.tread*.505]],
         ['#1b2027',rubber,'#292d32','#23282e','#1c2027'],13);
-      lathe([[R*.815,c.tread*.505],[R*.78,c.tread*.53],[R*.745,c.tread*.51],[R*.70,c.tread*.35],[R*.675,c.tread*.18],[R*.34,c.tread*.155]],
-        [chrome,rim,'#30363c',grey,'#5f666e'],14);
-      for(let j=0;j<32;j++){
-        const a=j*2*Math.PI/32,b=(j+1)*2*Math.PI/32;
-        kind(14,()=>m.tri(atWheel(a,R*.34,c.tread*.155),atWheel(b,R*.34,c.tread*.155),atWheel(0,0,c.tread*.155),'#353c47'));
+      // Real open alloy wheel: the barrel only supports the outer rim;
+      // the independent brake rotor and caliper sit behind the spokes.
+      lathe([[R*.815,c.tread*.505],[R*.78,c.tread*.53],[R*.745,c.tread*.51],[R*.70,c.tread*.35],[R*.69,c.tread*.075],[R*.71,-c.tread*.32]],
+        [chrome,rim,'#30363c',grey,'#404750'],14);
+      const discR=R*(id==='m3'?.62:id==='mustang'?.64:.59), discD=c.tread*.115;
+      lathe([[discR,discD-.018],[discR,discD],[discR*.96,discD+.009],[discR*.39,discD+.009]],
+        ['#555a60','#b1b5b9','#85898d'],14);
+      // A machined hub and faint radial slots (not floating above the spokes).
+      for(let j=0;j<12;j++){
+        const a=j*2*Math.PI/12;
+        kind(14,()=>m.quad(atWheel(a-.025,discR*.61,discD+.011),atWheel(a+.025,discR*.61,discD+.011),
+          atWheel(a+.07,discR*.90,discD+.011),atWheel(a+.036,discR*.90,discD+.011),'#3f4448'));
+      }
+      for(let j=0;j<24;j++){
+        const a=j*2*Math.PI/24,b=(j+1)*2*Math.PI/24;
+        kind(14,()=>m.tri(atWheel(a,discR*.39,discD+.009),atWheel(b,discR*.39,discD+.009),atWheel(0,0,discD+.009),'#353c47'));
       }
       const spokes=id==='golf'?5:id==='m3'?10:5;
       for(let j=0;j<spokes;j++){
@@ -1104,6 +1115,17 @@ function buildProductionCar(m,paint,id) {
       kind(16,()=>trimLine(hz-.085,hz+.085,hy,hy,.037,black,.009));
       kind(3,()=>trimLine(hz-.069,hz+.069,hy+.005,hy+.005,.022,paint,.013));
       kind(20,()=>trimLine(hz-.059,hz+.059,hy+.016,hy+.016,.004,chrome,.015));
+    }
+    // A rear-quarter fuel door remains flush with the curved body.
+    if(side===(id==='mustang'?-1:1)){
+      const z1=c.rear-.16,z0=z1-.16,y=belt((z0+z1)/2)[1]-.139,h=.076;
+      kind(16,()=>{
+        if(y-h>Math.max(lower(z0),lower(z1))+.008){
+          trimLine(z0,z1,y-h,y-h,.006,'#34383c',.007);
+          trimLine(z0,z1,y+h,y+h,.006,'#34383c',.007);
+          for(const z of [z0,z1])m.quad(sideAt(z-.003,y-h,.007),sideAt(z+.003,y-h,.007),sideAt(z+.003,y+h,.007),sideAt(z-.003,y+h,.007),'#34383c');
+        }
+      });
     }
     // A visible wrapping tail-light extension, bounded by the rear panel.
     if(id!=='mustang')kind(18,()=>{
@@ -1167,6 +1189,22 @@ function buildProductionCar(m,paint,id) {
     // Header/cowl strips across the glass openings.
     for(const [z0,y0,w0,z1,y1,w1] of [[fz,fy,fw,fz+.045,fy+.027,fw-.045],[ft-.025,fh-.034,tw-.037,ft,fh,tw],[rt,rh,rw,rt+.035,rh-.041,rw-.043],[rz-.045,ry+.037,bw-.04,rz,ry,bw]])
       m.quad([-w0,y0+.026,z0],[w0,y0+.026,z0],[w1,y1+.026,z1],[-w1,y1+.026,z1],paint);
+  });
+  // Park the two wipers just above the laminated front screen. The same
+  // analytic surface as productionWindows keeps the rubber against the glass.
+  const onScreen=(u,v,lift=.009)=>{
+    const w0=fw-.045,w1=tw-.037;
+    return [u*(w0+(w1-w0)*v),fy+.027+(fh-.034-fy-.027)*v+.027*(1-u*u)+lift,
+      fz+.045+(ft-.025-fz-.045)*v-.005];
+  };
+  kind(16,()=>{
+    for(const [pivot,target] of [[-.67,-.25],[.05,.55]]){
+      const arm0=onScreen(pivot,.018),arm1=onScreen(target,.132,.016);
+      m.tube(arm0,arm1,.009,black,6);
+      const a=onScreen(target-.30,.096),b=onScreen(target+.30,.166);
+      m.tube(a,b,.010,'#10151b',6);
+      m.tube(onScreen(target-.23,.107,.017),onScreen(target+.23,.155,.017),.005,'#3b454d',5);
+    }
   });
   kind(4,()=>m.box(0,.735,(fz+rz)*.5,1.30,.12,(rz-fz)*.78,'#0d1622'));
   // Face-specific geometry. All trims/emblems are original geometry, no logos.

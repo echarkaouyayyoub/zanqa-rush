@@ -62,3 +62,20 @@ test('Chase view stays behind and remains right-handed through cardinal turns, w
     assert.ok(body.eye.every(Number.isFinite));
   }
 });
+
+
+test('Three detail tiers use spatial bounds, quality ranges and exit hysteresis',()=>{
+  const groups=[
+    {model:'road',bounds:[-4,-390,4,-389],level:0},
+    {model:'medium',bounds:[-4,-160,4,-159],level:1},
+    {model:'fine',bounds:[-4,-57,4,-56],level:2},
+    {model:'far',bounds:[5000,-1,5001,1],level:0},
+  ];
+  const select=ctx.cityVisibility(groups);
+  const go=(z,mode)=>Array.from(select([0,3,z],[0,0,-1],[1,0,0],Math.PI/3,16/9,mode,false),v=>v.model);
+  assert.deepEqual(go(0,'high').sort(),['fine','medium','road']);
+  assert.ok(go(4,'high').includes('fine'),'exit radius avoids detail flicker');
+  assert.ok(!go(11,'high').includes('fine'),'detail unloads outside hysteresis');
+  assert.ok(!go(0,'balanced').includes('medium'));
+  assert.deepEqual(go(0,'balanced'),['road']);
+});

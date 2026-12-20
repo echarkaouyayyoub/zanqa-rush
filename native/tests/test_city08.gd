@@ -123,6 +123,55 @@ func _initialize() -> void:
 			break
 		city.step(state,{"brake":true},DT)
 	_check(state.phase=="finished" and car.finish!=null,"Return A completes a city race")
+	# Surface metadata, front/rear tyres on separate materials and rolling drag.
+	city.setup({"nodes":[[0,0],[0,-500],[0,-1000],[50,0],[50,-500]],"edges":[[0,1,5,1],[1,2,5,1],[3,4,5,1]],"roads":[{"points":[[0,-500],[0,-1000]],"surface":"sett"},{"points":[[50,0],[50,-500]],"surface":"gravel"}]})
+	_check(city.roads[0].surface=="asphalt" and city.roads[1].surface=="paving" and city.roads[2].surface=="gravel","Surface labels match exact graph edges")
+	var seam:=city.create(sim,sim.colors[0],func():return 0.0,"golf",0,{"from":0,"to":2})
+	seam.time=0.0
+	var sc: Dictionary=seam.cars[0]
+	sc.merge({"cityZ":-500.0,"cityX":0.0,"heading":0.0},true)
+	for _i in range(60):
+		city.step(seam,{},DT)
+	_check(sc.roadGrip>.83 and sc.roadGrip<1.0 and sc.roadRoughness>.2 and sc.roadRoughness<.5,"Four-tyre contact blends materials")
+	var surface_samples: Array[Dictionary]=[]
+	var labels: Array[String]=["asphalt","paving_stones","gravel","ground","sand","concrete:plates"]
+	var expected: Array[String]=["asphalt","paving","gravel","dirt","sand","concrete"]
+	for i in labels.size():
+		city.setup({"nodes":[[0,0],[0,-1000]],"edges":[[0,1,6,1,labels[i]]]})
+		var sample:=city.create(sim,sim.colors[0],func():return 0.0,"golf",0,{"from":0,"to":1})
+		sample.time=0.0
+		var cc: Dictionary=sample.cars[0]
+		cc.merge({"cityZ":-100.0,"heading":0.0,"v":20.0,"worldVX":0.0,"worldVZ":-20.0},true)
+		for _i in range(60):
+			city.step(sample,{},DT)
+		_check(cc.roadSurface==expected[i],"Normalized OSM surface "+expected[i])
+		surface_samples.append(cc)
+	_check(surface_samples[0].v>surface_samples[2].v and surface_samples[2].v>surface_samples[4].v,"Distinct rolling resistance")
+	_check(surface_samples[0].roadGrip>surface_samples[1].roadGrip and surface_samples[1].roadGrip>surface_samples[4].roadGrip,"Distinct tyre grip")
+	# A parallel road may intersect the disc visually but not the graph.
+	city.setup({"nodes":[[0,0],[0,-100],[6,-100],[6,0]],"edges":[[0,1,2.7,1],[0,3,3,1],[3,2,2.7,1]]})
+	var adjacent:=city.create(sim,sim.colors[0],func():return 0.0,"golf",0,{"from":0,"to":1})
+	adjacent.time=0.0
+	var ac: Dictionary=adjacent.cars[0]
+	ac.merge({"cityX":6.0,"cityZ":-99.0,"heading":0.0},true)
+	city.step(adjacent,{},DT)
+	_check(not ac.cityPassed,"Parallel road is not a checkpoint")
+	ac.merge({"cityX":0.0,"cityZ":-94.0,"heading":0.0},true)
+	city.step(adjacent,{},DT)
+	_check(ac.cityPassed,"Connected checkpoint approach")
+	# A bot begins braking well before entering B's scoring disc.
+	city.setup({"nodes":[[0,0],[0,-200],[0,-400],[100,-200],[100,0]],"edges":[[0,1,8,2],[1,2,8,2],[1,3,8,2],[3,4,8,2],[4,0,8,2]]})
+	var approach:=city.create(sim,sim.colors[0],func():return 0.0,"golf",1,{"from":0,"to":1})
+	approach.time=0.0
+	approach.cars[0].finish=0.0
+	var bc: Dictionary=approach.cars[1]
+	bc.merge({"cityX":0.0,"cityZ":-158.0,"heading":0.0,"v":20.0,"worldVX":0.0,"worldVZ":-20.0},true)
+	for _i in range(900):
+		if bc.cityPassed:
+			break
+		city.step(approach,{},DT)
+		approach.cityGrace=0.0
+	_check(bc.cityPassed and bc.v<9.0 and bc.hit==0,"AI slows for B without contact")
 	# Full OSM graph and real competitive opponents. Human is marked completed
 	# only to test each AI independently, with no stationary player obstruction.
 	var data: Dictionary=JSON.parse_string(FileAccess.get_file_as_string("res://generated/city.json"))

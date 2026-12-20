@@ -184,3 +184,48 @@ test('wide cartographic roads expose a traversable shoulder and permit collision
   assert.equal(coasting[0].roadShoulder,0);
   assert.ok(coasting[1].roadShoulder>.1&&coasting[1].v<coasting[0].v-.15);
 });
+
+
+test('surface tags match graph edges, and four tyres blend traction and rolling resistance',()=>{
+  const kinds=['asphalt','paving_stones','gravel','ground','sand','concrete:plates'];
+  const n=City.prepare({nodes:[[0,0],[0,-500],[0,-1000],[50,0],[50,-500]],edges:[[0,1,5,1],[1,2,5,1],[3,4,5,1]],roads:[{points:[[0,-500],[0,-1000]],surface:'sett'},{points:[[50,0],[50,-500]],surface:'gravel'}]});
+  assert.deepEqual(n.roads.map(r=>r.surface),['asphalt','paving','gravel']);
+  const r=City.create(n,Sim.colors[0],()=>0,'golf',0,{from:0,to:2}),c=r.cars[0];
+  r.time=0;Object.assign(c,{cityZ:-500,cityX:0,heading:0});
+  for(let i=0;i<60;i++)City.step(n,r,{},1/60);
+  assert.ok(c.roadGrip>.83&&c.roadGrip<1,'both axles straddle the surface seam');
+  assert.ok(c.roadRoughness>.2&&c.roadRoughness<.5);
+  const samples=kinds.map(surface=>{
+    const n=City.prepare({nodes:[[0,0],[0,-1000]],edges:[[0,1,6,1,surface]]});
+    const r=City.create(n,Sim.colors[0],()=>0,'golf',0,{from:0,to:1}),c=r.cars[0];
+    r.time=0;Object.assign(c,{cityZ:-100,heading:0,v:20,worldVX:0,worldVZ:-20});
+    for(let i=0;i<60;i++)City.step(n,r,{},1/60);
+    return c;
+  });
+  assert.deepEqual(samples.map(c=>c.roadSurface),['asphalt','paving','gravel','dirt','sand','concrete']);
+  assert.ok(samples[0].v>samples[2].v&&samples[2].v>samples[4].v);
+  assert.ok(samples[0].roadGrip>samples[1].roadGrip&&samples[1].roadGrip>samples[4].roadGrip);
+});
+
+test('checkpoint cannot be earned from a nearby parallel street',()=>{
+  const n=City.prepare({nodes:[[0,0],[0,-100],[6,-100],[6,0]],edges:[[0,1,2.7,1],[0,3,3,1],[3,2,2.7,1]]});
+  const r=City.create(n,Sim.colors[0],()=>0,'golf',0,{from:0,to:1}),c=r.cars[0];
+  r.time=0;Object.assign(c,{cityX:6,cityZ:-99,heading:0});
+  City.step(n,r,{},1/60);
+  assert.equal(c.cityPassed,false);
+  Object.assign(c,{cityX:0,cityZ:-94,heading:0});
+  City.step(n,r,{},1/60);
+  assert.equal(c.cityPassed,true);
+});
+
+test('AI anticipates turnaround instead of entering B at avenue speed',()=>{
+  const nodes=[[0,0],[0,-200],[0,-400],[100,-200],[100,0]];
+  const n=City.prepare({nodes,edges:[[0,1,8,2],[1,2,8,2],[1,3,8,2],[3,4,8,2],[4,0,8,2]]});
+  const r=City.create(n,Sim.colors[0],()=>0,'golf',1,{from:0,to:1}),c=r.cars[1];
+  r.time=0;r.cars[0].finish=0;
+  Object.assign(c,{cityX:0,cityZ:-158,heading:0,v:20,worldVX:0,worldVZ:-20});
+  for(let i=0;i<900&&!c.cityPassed;i++){City.step(n,r,{},1/60);r.cityGrace=0;}
+  assert.ok(c.cityPassed,'arrives at B');
+  assert.ok(c.v<9,`crosses B at ${c.v} m/s`);
+  assert.equal(c.hit,0);
+});

@@ -4,12 +4,13 @@ float dayLight(vec3 p,float facing){
   vec2 pixels=uv*vec2(textureSize(sunMap,0))-.5;
   ivec2 a=ivec2(floor(pixels));
   vec2 f=fract(pixels);
-  float front=(p.y+4.0+.15+.23*(1.0-facing))*(6.0/255.0);
+  float metresPerTexel=sunProjection.z/float(textureSize(sunMap,0).x);
+  float front=(p.y+4.0+.10+.18*(1.0-facing)+cityMode*min(.21,metresPerTexel*.065))*(6.0/255.0);
   vec4 depths=vec4(texelFetch(sunMap,a,0).r,texelFetch(sunMap,a+ivec2(1,0),0).r,
                    texelFetch(sunMap,a+ivec2(0,1),0).r,texelFetch(sunMap,a+ivec2(1,1),0).r);
   vec4 lit=vec4(1.0)-smoothstep(vec4(front),vec4(front+.0065),depths);
   float result=mix(mix(lit.x,lit.y,f.x),mix(lit.z,lit.w,f.x),f.y);
-  return mix(result,1.0,cityMode*.38*smoothstep(1.4,4.0,sunProjection.z/float(textureSize(sunMap,0).x)));
+  return mix(result,1.0,cityMode*.23*smoothstep(1.4,4.0,metresPerTexel));
 }
 float inTunnel(float s){
   return (1.0-isRealMap)*smoothstep(764.0,773.0,s)*(1.0-smoothstep(935.0,944.0,s));
@@ -20,11 +21,37 @@ float mortar(vec2 coord, float width){
   vec2 lines=(vec2(1.0)-smoothstep(vec2(width),fw+vec2(width),d))*min(vec2(1.0),width/fw);
   return max(lines.x,lines.y);
 }
+// Screen-space surface gradients reconstruct a normal from the existing
+// height channels (no tangent attributes, normal map or extra texture taps).
+float cityRelief(vec3 p,vec3 n,float h,float strength,float referenceDiffuse){
+  vec3 px=dFdx(p),py=dFdy(p);
+  vec3 a=cross(py,n),b=cross(n,px);
+  float det=dot(px,a);
+  if(abs(det)<.0000001)return 0.0;
+  vec3 gradient=(dFdx(h)*a+dFdy(h)*b)/det;
+  gradient*=strength/max(1.0,length(gradient)*strength/.46);
+  vec3 reliefNormal=normalize(n-gradient);
+  float reliefDiffuse=max(0.0,dot(reliefNormal,normalize(vec3(-.83,.52,.34))));
+  return reliefDiffuse-referenceDiffuse;
+}
+// A world-space repair network. Sparse, uneven seal joints remain
+// continuous across junctions; fwidth avoids crawling as the car moves.
+float roadRepairs(vec2 xz,float roughness){
+  vec2 patchUV=vec2(xz.x*.94+xz.y*.34,-xz.x*.34+xz.y*.94);
+  vec2 cell=floor(patchUV/vec2(19.0,31.0));
+  float shifted=patchUV.y+.65*sin(.21*patchUV.x)+.35*(roughness-.5);
+  float seam=abs(fract(shifted/31.0+.5)-.5)*31.0;
+  float aa=clamp(fwidth(shifted),.012,.36);
+  float repairs=smoothstep(.43,.73,grain_at(cell));
+  float repairMask=repairs*smoothstep(.03,.16,fract(patchUV.x/19.0))*(1.0-smoothstep(.84,.97,fract(patchUV.x/19.0)));
+  float seal=(1.0-smoothstep(.016,.026+aa,seam))*min(1.0,.064/aa);
+  return repairMask*(.055*(1.0-smoothstep(.55,1.45,seam))-.15*seal);
+}
 vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,float diffuse,float distanceEye){
   vec3 skyFill=vec3(.47,.54,.66)+vec3(.12,.115,.10)*n.y;
   vec3 direct=vec3(.67,.556,.40)*diffuse*sun;
-  skyFill=mix(skyFill,vec3(.52,.57,.63)+vec3(.1,.095,.075)*n.y,cityMode);
-  direct=mix(direct,vec3(.76,.64,.50)*diffuse*sun,cityMode);
+  skyFill=mix(skyFill,vec3(.46,.52,.60)+vec3(.115,.103,.08)*n.y,cityMode);
+  direct=mix(direct,vec3(.86,.72,.56)*diffuse*sun,cityMode);
   vec3 light=skyFill+direct;
   float q=abs(route.x);
   float s=route.y;
@@ -34,22 +61,59 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
   float overhead=abs(fract((s-772.02)/8.96+.5)-.5);
   float lamp=1.0-smoothstep(.13,.53,overhead);
   float grazing=pow(max(0.0,1.0-dot(v,n)),4.0);
-  // City streets have independent mesh UVs. Sample real asphalt colour
-  // and height in world metres, so paving stays continuous at junctions.
-  if(cityMode>.5&&(kind==1.0||kind==25.0)){
+  // City road materials use world metres. The four licensed channels
+  // are shared across asphalt, paving, gravel, earth, sand and concrete.
+  // Tile size, relief, colour variance and grazing reflectance distinguish
+  // them; these are texture approximations rather than photos of each road.
+  if(cityMode>.5&&(kind==1.0||kind==25.0||(kind>=96.0&&kind<=100.0))){
     vec4 broad=texture(surfaceMap,p.xz*.039);
     vec2 uv=p.xz*.52;
-    vec4 asphaltTex=texture(surfaceMap,uv);
-    // One directional height sample adds micro-relief in sunlight. The
-    // implicit mip level suppresses the effect at oblique/distant views.
-    float relief=clamp((asphaltTex.g-texture(surfaceMap,uv+vec2(-.005,.002)).g)*.52,-.06,.06);
-    float worn=clamp(1.0+(broad.r-.5)*.50+(asphaltTex.r-.5)*.87+relief*sun,.63,1.34);
-    vec3 asphalt=base*worn;
-    if(kind==25.0){
-      float faded=smoothstep(.43,.63,asphaltTex.r*.54+broad.r*.46);
-      asphalt=mix(base*(.85+.30*asphaltTex.r),vec3(.35,.35,.33),faded*.8);
+    if(kind==97.0)uv=p.xz*1.27;
+    if(kind==98.0||kind==99.0)uv=p.xz*.72;
+    if(kind==100.0)uv=p.xz*.43;
+    vec4 detail=texture(surfaceMap,uv);
+    float microRelief=cityRelief(p,n,detail.g,.032,diffuse);
+    float tint=clamp(1.0+(broad.r-.5)*.60+(detail.r-.5)*1.06,.58,1.42);
+    float rough=.75;
+    if(kind==1.0){
+      tint+=roadRepairs(p.xz,detail.r);
+      rough=.52+.48*detail.r;
+    }else if(kind==25.0){
+      float lost=smoothstep(.43,.67,detail.r*.57+broad.r*.43);
+      vec3 faded=mix(base*(.86+.32*detail.r),vec3(.27,.28,.275),lost*.78);
+      return faded*(light+vec3(.86,.72,.56)*microRelief*sun)+vec3(.032,.041,.055)*grazing*sun;
+    }else if(kind==96.0){
+      vec2 tile=p.xz/vec2(.22,.135);
+      tile.x+=.5*mod(floor(tile.y),2.0);
+      float joint=mortar(tile,.065);
+      vec2 cell=floor(tile);
+      float variation=(grain_at(cell)-.5)*.24;
+      float closeDetail=1.0-smoothstep(.55,1.1,max(fwidth(tile.x),fwidth(tile.y)));
+      tint=.94+(broad.b-.5)*.24+(detail.a-.5)*.51+variation*closeDetail-joint*.46;
+      // Bevel: one sun-lit edge and one shaded, softened on distant setts.
+      float bevel=sin(fract(tile.x)*6.2831853)*.055-sin(fract(tile.y)*6.2831853)*.032;
+      microRelief=cityRelief(p,n,detail.a,.037,diffuse);
+      tint+=bevel*closeDetail*sun;
+      rough=.91;
+    }else if(kind==97.0){
+      // Larger dry angular aggregate, not painted asphalt.
+      tint=.90+(broad.a-.5)*.22+(detail.a-.5)*.92+(detail.g-.5)*.52;
+      microRelief=cityRelief(p,n,detail.a,.055,diffuse);
+      rough=.93;
+    }else if(kind==98.0||kind==99.0){
+      float strength=kind==98.0?1.0:.64;
+      tint=1.0+(broad.a-.5)*.35+(detail.a-.5)*strength+(detail.b-.5)*.26;
+      microRelief=cityRelief(p,n,detail.a,.032*strength,diffuse);
+      rough=1.0;
+    }else{
+      vec2 slab=p.xz/vec2(3.4,4.1);
+      float expansion=mortar(slab,.0048);
+      tint=1.0+(broad.b-.5)*.31+(detail.b-.5)*.43-expansion*.23;
+      microRelief=cityRelief(p,n,detail.b,.018,diffuse);
+      rough=.83;
     }
-    return asphalt*light+vec3(.065,.082,.104)*grazing*(.48+.66*broad.r);
+    vec3 asphalt=base*max(.48,tint);
+    return asphalt*(light+vec3(.86,.72,.56)*microRelief*sun)+vec3(.067,.082,.104)*grazing*(1.15-.75*rough)*(.48+.6*broad.r);
   }
   if(kind==1.0||kind==25.0){
     // A faded bituminous binder with wheel-polished bands, tar repairs and grit.
@@ -105,9 +169,10 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
     vec2 tile=kind==26.0?p.xz/vec2(.63,.82):plane/vec2(.84,.28);
     tile.y+=.5*mod(floor(tile.x),2.0);
     float seam=mortar(tile,.018);
-    float stain=1.0+.29*(dust.b-.5)+.15*(dust.a-.5);
+    float stain=1.0+.46*(dust.b-.5)+.24*(dust.a-.5);
     float stoneVariation=(grain_at(floor(tile))-.5)*.10;
-    return base*(stain-.19*seam+stoneVariation)*light;
+    float relief=cityRelief(p,n,dust.b,.028,diffuse);
+    return base*(stain-.25*seam+stoneVariation)*(light+vec3(.86,.72,.56)*relief*sun);
   }
   if(kind==26.0||kind==27.0){
     vec4 dust=texture(surfaceMap,road*.23);
@@ -125,7 +190,16 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
     float opposite=smoothstep(.3,.5,texture(surfaceMap,wall*.031).r)*(.5+.5*(1.0-f));
     sky*=1.0-.57*opposite;
     vec3 glass=mix(base*(.76+.6*sun),sky,(.1+.48*f+.28*grazing)*(.6+.4*sun));
-    if(cityMode>.5)glass=mix(base*vec3(.42,.57,.72),sky*vec3(.66,.78,.92),(.19+.55*f+.24*grazing)*(.72+.28*sun));
+    if(cityMode>.5){
+      // Fresnel and broad sky/building bands are world-anchored. Soft
+      // variation avoids identical flat blue panels on different facades.
+      float nv=clamp(dot(v,n),0.0,1.0);
+      float reflectance=.075+.83*pow(1.0-nv,5.0);
+      float band=smoothstep(.28,.62,texture(surfaceMap,vec2(p.x+.62*p.z,p.y+r.y*5.0)*.053).b);
+      vec3 reflected=mix(sky*vec3(.57,.66,.77),sky,band*.52);
+      vec3 interior=base*vec3(.48,.55,.64)*(1.0-.22*band);
+      glass=mix(interior,reflected,clamp(.18+.42*f+reflectance,0.0,.97))*(.8+.2*sun);
+    }
     return glass;
   }
   // Painted shutters and industrial roller doors: fine horizontal
@@ -150,7 +224,9 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
     stain+=.12*(texture(surfaceMap,plane*vec2(.47,.035)).b-.5);
     if(cityMode>.5&&kind==21.0){
       float risingDamp=1.0-smoothstep(.1,.72,p.y);
-      stain-=.065*risingDamp;
+      stain-=.12*risingDamp;
+      stain+=(grit.b-.5)*.38+(weather.b-.5)*.14;
+      light+=vec3(.86,.72,.56)*cityRelief(p,n,grit.b,.024,diffuse)*sun;
       albedo*=vec3(1.045,1.012,.972);
     }
     albedo*=1.0+stain;
@@ -158,6 +234,13 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
       vec2 block=plane/vec2(.87,.38);
       block.x+=.5*mod(floor(block.y),2.0)+.035*grit.b;
       albedo*=.92+.16*texture(surfaceMap,floor(block)/512.0).a-.24*mortar(block,.026);
+      if(cityMode>.5){
+        float joint=mortar(block,.035);
+        float aa=1.0-smoothstep(.35,.8,max(fwidth(block.x),fwidth(block.y)));
+        float edgeLight=(sin(fract(block.x)*6.2831853)*-.044+sin(fract(block.y)*6.2831853)*.07)*aa*sun;
+        albedo*=1.0+(grit.a-.5)*.36-.15*joint+edgeLight;
+        light+=vec3(.86,.72,.56)*cityRelief(p,n,grit.a,.036,diffuse)*sun;
+      }
     }
   } else if(kind==30.0){
     float vein=grit.b*.22+(grit.a-.5)*.14;

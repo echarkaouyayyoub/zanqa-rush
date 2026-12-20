@@ -13,6 +13,12 @@ var _city_world := false
 var _city_showcase: Array = []
 var _markers: Array[MeshInstance3D] = []
 var _detail: Array[bool] = []
+var _level := PackedInt32Array()
+var _quality := "high"
+const VIS_CELL := 180.0
+var _visibility_grid := {}
+var _visibility_unbounded := PackedInt32Array()
+var _visible_tiles := {}
 var _effects := preload("res://effects.gd").new()
 var _damage := preload("res://damage.gd").new()
 var _mounts := PackedVector3Array()
@@ -62,7 +68,7 @@ func _read_model(data: PackedFloat32Array, n: int) -> ArrayMesh:
 	# Preserve their values in UVs; Godot normalizes the actual normal.
 	for i in range(0,n,3):
 		var kind := int(data[i*10+9])
-		if kind == 1 or (kind >= 25 and kind <= 28):
+		if kind == 1 or (kind >= 25 and kind <= 28) or (kind >= 96 and kind <= 100):
 			var normal := (vertices[i+1]-vertices[i]).cross(vertices[i+2]-vertices[i]).normalized()
 			for k in range(i,i+3):
 				var route := normals[k]
@@ -139,9 +145,58 @@ func _instance(parent: Node3D, index: int, defer_mesh := false) -> MeshInstance3
 	return model
 
 
+func set_quality(mode: String) -> String:
+	if mode in ["high","balanced"]:
+		_quality = mode
+	else:
+		_quality = "balanced" if OS.has_feature("mobile") else "high"
+	return _quality
+
+
+func _visibility_cell(p: Vector2) -> Vector2i:
+	return Vector2i(floori(p.x/VIS_CELL),floori(p.y/VIS_CELL))
+
+
+func _index_tile(index: int, bounds: Array) -> void:
+	if bounds.size()!=4:
+		_visibility_unbounded.append(index)
+		return
+	var lo := _visibility_cell(Vector2(bounds[0],bounds[1]))
+	var hi := _visibility_cell(Vector2(bounds[2],bounds[3]))
+	for x in range(lo.x,hi.x+1):
+		for z in range(lo.y,hi.y+1):
+			var key := Vector2i(x,z)
+			if not _visibility_grid.has(key):
+				_visibility_grid[key]=[]
+			_visibility_grid[key].append(index)
+
+
+func _tile_candidates(eye: Vector3) -> Dictionary:
+	var result := {}
+	var lo := _visibility_cell(Vector2(eye.x,eye.z)-Vector2(448,448))
+	var hi := _visibility_cell(Vector2(eye.x,eye.z)+Vector2(448,448))
+	for x in range(lo.x,hi.x+1):
+		for z in range(lo.y,hi.y+1):
+			for i: int in _visibility_grid.get(Vector2i(x,z),[]):
+				result[i]=true
+	for i in _visibility_unbounded:
+		result[i]=true
+	# Previously loaded groups must be evaluated for unloading even when
+	# the camera jumps (restart, menu or route selection).
+	for i in _loaded_tiles:
+		result[i]=true
+	return result
+
+
+func _detail_range(level: int, visible_now: bool) -> float:
+	var ranges := [430.0,140.0,36.0] if _quality=="balanced" else [430.0,185.0,58.0]
+	return float(ranges[clampi(level,0,2)]) + (12.0 if level==0 else 8.0) * float(visible_now)
+
+
 func setup(sim: RefCounted, city_sim: RefCounted = null) -> void:
 	_sim = sim
 	_city_sim = city_sim
+	set_quality("auto")
 	_solid.shader = COAST
 	_shade.shader = SHADOW
 	var depth := FileAccess.get_file_as_bytes("res://generated/sun.bin")
@@ -196,6 +251,10 @@ func setup(sim: RefCounted, city_sim: RefCounted = null) -> void:
 			bounds = [bounds[0],bounds[2],bounds[3],bounds[5]]
 		_bounds.append(bounds)
 		_detail.append(entry.get("detail",false))
+		_level.append(int(entry.get("level",1 if _detail[-1] else 0)))
+		if _city_world:
+			group.visible=false
+			_index_tile(_groups.size()-1,bounds)
 	for marker in meta.world.get("markers",[]):
 		var instance := _instance(self,int(marker))
 		instance.visible = false
@@ -511,14 +570,16 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 			marker.position = Vector3(node.x,0.0,node.y)
 			marker.visible = marker.position.distance_to(eye)<470.0
 	var forward := (target-eye).normalized()
-	for i in _groups.size():
+	var candidates: Variant = _tile_candidates(eye) if _city_world else range(_groups.size())
+	var now_visible := {}
+	for i: int in candidates:
 		var bounds: Array = _bounds[i]
 		if (_city_world or not _sim.map.is_empty()) and bounds.size()==4:
 			var dx := maxf(0.0,maxf(float(bounds[0])-eye.x,eye.x-float(bounds[2])))
 			var dz := maxf(0.0,maxf(float(bounds[1])-eye.z,eye.z-float(bounds[3])))
 			var center := Vector2((float(bounds[0])+float(bounds[2]))*.5-eye.x,(float(bounds[1])+float(bounds[3]))*.5-eye.z)
 			var radius := Vector2(float(bounds[2])-float(bounds[0]),float(bounds[3])-float(bounds[1])).length()*.5
-			var render_range := (175.0 if _detail[i] else 430.0) if _city_world else 350.0
+			var render_range := _detail_range(_level[i],_visible_tiles.has(i)) if _city_world else 350.0
 			var dist_sq := dx*dx+dz*dz
 			var horizontal := Vector2(forward.x,forward.z)
 			var ahead := center.dot(horizontal)
@@ -529,11 +590,13 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 				var side := absf(center.dot(right))
 				if side-radius > maxf(0.0,depth+radius)*tan(deg_to_rad(_camera.fov)*0.5)*aspect+18.0:
 					_groups[i].visible = false
+			if _city_world and _groups[i].visible:
+				now_visible[i]=true
 			if _city_world and _groups[i].visible and not _loaded_tiles.has(i):
 				for model: MeshInstance3D in _groups[i].get_children():
 					model.mesh = _model_resource(int(model.get_meta("zr_mesh_index")))
 				_loaded_tiles[i]=true
-			elif _city_world and dist_sq>(render_range+135.0)*(render_range+135.0) and _loaded_tiles.has(i):
+			elif _city_world and dist_sq>(render_range+100.0)*(render_range+100.0) and _loaded_tiles.has(i):
 				for model: MeshInstance3D in _groups[i].get_children():
 					model.mesh=null
 					_models[int(model.get_meta("zr_mesh_index"))]=null
@@ -541,3 +604,4 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 		else:
 			var delta := wrapf(_locations[i]-progress,-length*.5,length*.5)
 			_groups[i].visible=delta>-290.0 and delta<350.0
+	_visible_tiles=now_visible

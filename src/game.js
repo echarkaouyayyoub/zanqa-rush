@@ -21,6 +21,25 @@ globalThis.CityNavigation = (() => {
   };
   return {offset,angle,edge};
 })();
+// Store independently measured leg minima; the two best legs may come from
+// different races, so never add them and label the sum a race record.
+globalThis.CityRecords = (() => {
+  const fields=['outbound','return','total'];
+  const valid=t=>typeof t==='number'&&Number.isFinite(t)&&t>0;
+  const normalise=r=>Object.fromEntries(fields.map(k=>[k,valid(r?.[k])?r[k]:null]));
+  function complete(car){
+    const outbound=car?.split,total=car?.finish;
+    if(car?.cityPassed!==true||!valid(outbound)||!valid(total)||total<=outbound)return null;
+    return {outbound,return:total-outbound,total};
+  }
+  function update(record,car){
+    const old=normalise(record),current=complete(car);
+    if(!current)return old;
+    return Object.fromEntries(fields.map(k=>[k,Math.min(old[k]??Infinity,current[k])]));
+  }
+  function delta(time,best){return valid(time)&&valid(best)?time-best:null;}
+  return {normalise,complete,update,delta};
+})();
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
@@ -35,12 +54,17 @@ globalThis.CityNavigation = (() => {
   let paint=Sim.colors.includes(read('color'))?read('color'):Sim.colors[0];
   const modelIds=['golf','m3','mustang'];
   let model=modelIds.includes(read('model'))?read('model'):'golf';
-  let muted=read('muted')==='true',toastTimer,signal=null,boost=false,passed=false,flash='',until=0,overview=false,startBest=0;
+  let muted=read('muted')==='true',toastTimer,signal=null,boost=false,passed=false,flash='',until=0,overview=false,startBest=CityRecords.normalise(null);
   const keys=new Set(),held=new Map();
   const player=()=>race?.cars.find(c=>c.id==='me')??race?.cars[0];
   const order=()=>City.rank?City.rank(net,race):race.cars.slice().sort((a,b)=>(a.finish??Infinity)-(b.finish??Infinity));
   // New physics/road widths are not directly comparable to 0.8 records.
-  const recordKey=()=>['best09',net.data.id,race.city.from,race.city.to,model].join('-');
+  const recordKey=()=>['best010',net.data.id,race.city.from,race.city.to,model].join('-');
+  function loadBest(){try{return CityRecords.normalise(JSON.parse(read(recordKey(),'null')));}catch{return CityRecords.normalise(null);}}
+  function deltaText(value,best){
+    const d=CityRecords.delta(value,best);
+    return d===null?'':(' · '+(d<0?'−':'+')+Math.abs(d).toFixed(2)+' s');
+  }
   function alertUser(message){set('alert',message);show('alert',true);clearTimeout(toastTimer);toastTimer=setTimeout(()=>show('alert',false),3500);}
   function navigate(next){
     screen=next;show('home',next==='home');show('toolbar',next==='home');
@@ -59,7 +83,7 @@ globalThis.CityNavigation = (() => {
   function start(same=false){
     if(!net){alertUser('Données cartographiques indisponibles.');return;}
     const pair=same&&race?{from:race.city.from,to:race.city.to}:null;
-    race=City.create(net,paint,Math.random,model,3,pair);paused=false;accum=0;startBest=+read(recordKey());signal=null;boost=false;passed=false;flash='';until=0;
+    race=City.create(net,paint,Math.random,model,3,pair);paused=false;accum=0;startBest=loadBest();signal=null;boost=false;passed=false;flash='';until=0;
     Sound.resetRace();toggleMap(false);set('message','');set('signal','');resetInput();navigate('play');
   }
   function row(parent,c,desc,i){
@@ -69,11 +93,20 @@ globalThis.CityNavigation = (() => {
   }
   function results(update=false){
     const c=player(),ranking=order(),place=ranking.indexOf(c)+1;
-    if(!update){navigate('results');Sound.event('finish');if(c.finish!==null&&(!startBest||c.finish<startBest))save(recordKey(),c.finish);}
+    const legs=CityRecords.complete(c);
+    if(!update){
+      navigate('results');Sound.event('finish');
+      if(legs){const best=CityRecords.update(startBest,c);if(JSON.stringify(best)!==JSON.stringify(startBest))save(recordKey(),JSON.stringify(best));}
+    }
     set('outcome',c.finish===null?'Hors délai':place===1?'Victoire !':place+'ᵉ place');
     $('scores').replaceChildren();
     ranking.forEach((p,i)=>row('scores',p,p.finish===null?(race.phase==='finished'?'Non classé':'En course'):format(p.finish),i));
-    set('record',c.finish===null?'Course terminée.':('Ton chrono : '+format(c.finish)+' · '+(!startBest||c.finish<startBest?'Record sur ces points !':'Record : '+format(startBest))));
+    set('record',!legs?'Course terminée.':('Ton chrono : '+format(legs.total)+' · '+(!startBest.total||legs.total<startBest.total?'Record sur ces points !':'Record : '+format(startBest.total))));
+    show('legRecords',!!legs);
+    if(legs){
+      set('outboundTime',format(legs.outbound)+deltaText(legs.outbound,startBest.outbound));
+      set('returnTime',format(legs.return)+deltaText(legs.return,startBest.return));
+    }
   }
   $('solo').onclick=()=>start(false);$('restart').onclick=$('again').onclick=()=>start(true);$('newPoints').onclick=()=>start(false);
   $('guide').onclick=()=>navigate('help');for(const b of document.querySelectorAll('.back'))b.onclick=home;
@@ -82,6 +115,13 @@ globalThis.CityNavigation = (() => {
   const levels={engine:1,effects:1,shake:.7};
   function applyLevel(key,value){if(Number.isFinite(value))levels[key]=Sim.clamp(value/100,0,1);const p=Math.round(levels[key]*100);$(key).value=String(p);set(key+'Value',p+' %');Sound.setLevels(levels.engine,levels.effects);}
   for(const key of Object.keys(levels)){applyLevel(key,Number(read(key,levels[key]*100)));$(key).oninput=()=>{applyLevel(key,Number($(key).value));save(key,$(key).value);};}
+  const qualityIds=['auto','high','balanced'];
+  let quality=qualityIds.includes(read('quality'))?read('quality'):'auto',effectiveQuality=quality;
+  $('quality').value=quality;
+  $('quality').onchange=()=>{
+    const q=$('quality').value;
+    if(qualityIds.includes(q)){quality=q;save('quality',q);effectiveQuality=render?.setQuality?.(q)??q;resize();}
+  };
   $('tune').onclick=$('tuneRace').onclick=()=>navigate('settings');$('closeSettings').onclick=()=>navigate(race?'paused':'home');
   $('audio').onclick=$('toggleSound').onclick=()=>{muted=!muted;updateAudio();};
   if(!document.documentElement.requestFullscreen)show('full',false);
@@ -160,7 +200,7 @@ globalThis.CityNavigation = (() => {
     const cue=time<0?Math.ceil(-time):time<.9?'YALLAH !':'';
     if(cue!==signal){if(cue!=='')Sound.event(time<0?'count':'go');set('signal',cue);signal=cue;}
     if(me.boost&&!boost)Sound.event('boost');boost=me.boost;$('hud').classList.toggle('boosted',boost);
-    const done=me.cityPassed??city.passed;if(done&&!passed){passed=true;Sound.event('lap');flash='POINT B VALIDÉ — RETOUR À A';until=time+3;}
+    const done=me.cityPassed??city.passed;if(done&&!passed){passed=true;Sound.event('lap');flash='B VALIDÉ · ALLER '+(Number.isFinite(me.split)?format(me.split)+deltaText(me.split,startBest.outbound):'');until=time+3;}
     const dest=City.target(net,city,me),dx=dest[0]-me.cityX,dz=dest[1]-me.cityZ,d=Math.hypot(dx,dz);
     set('rank',(order().indexOf(me)+1)+'/'+race.cars.length);set('lap',done?'RETOUR · 2/2':'ALLER · 1/2');set('sector',done?'Revenir au départ':'Rejoindre le point B');
     set('destination',done?'ARRIVÉE · A':'BALISE · B');set('targetDistance',fmtDistance(d));
@@ -169,7 +209,7 @@ globalThis.CityNavigation = (() => {
     set('clock',format(time));set('speed',Math.round(me.v*3.6));set('charge','NITRO  '+Math.floor(me.charge)+' %');$('bar').style.transform='scaleX('+me.charge/100+')';show('keys',time<7);
     if(time<lastMapTick||time-lastMapTick>=.083){minimap(me);lastMapTick=time;}
   }
-  function resize(){const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt(2300000/(innerWidth*innerHeight)),2);canvas.width=Math.round(innerWidth*ratio);canvas.height=Math.round(innerHeight*ratio);}
+  function resize(){const ratio=Math.min(window.devicePixelRatio||1,Math.sqrt((effectiveQuality==='balanced'?1200000:2300000)/(innerWidth*innerHeight)),2);canvas.width=Math.round(innerWidth*ratio);canvas.height=Math.round(innerHeight*ratio);}
   let lastResultUpdate=-Infinity;
   function frame(now){
     const dt=Math.max(0,Math.min(.1,(now-last)*.001));last=now;
@@ -180,5 +220,5 @@ globalThis.CityNavigation = (() => {
   }
   function fail(error){show('loading',false);navigate('errorPanel');set('failure',error.message||'Le contexte graphique a été perdu.');}
   canvas.addEventListener('webglcontextlost',fail);addEventListener('resize',resize);resize();
-  try{if(!net)throw Error('Carte d’El Jadida manquante.');render=Renderer(gpu(canvas));navigate('home');show('loading',false);requestAnimationFrame(frame);}catch(err){fail(err);}
+  try{if(!net)throw Error('Carte d’El Jadida manquante.');render=Renderer(gpu(canvas));effectiveQuality=render.setQuality?.(quality)??quality;resize();navigate('home');show('loading',false);requestAnimationFrame(frame);}catch(err){fail(err);}
 })();

@@ -45,7 +45,7 @@ float waves(vec2 uv) {
 
 void vertex() {
 	float kind = round(COLOR.a*255.0);
-	zr_body = vec4(VERTEX,max(0.0,kind-32.0)/63.0);
+	zr_body = vec4(VERTEX,(kind>=32.0 && kind<96.0)?(kind-32.0)/63.0:0.0);
 	zr_route = vec3(UV,UV2.x);
 	zr_axis_x = MODEL_MATRIX[0].xyz;
 	zr_axis_y = MODEL_MATRIX[1].xyz;
@@ -87,7 +87,7 @@ void fragment() {
 	float diffuse = max(0.0,dot(lightDir,n));
 	float sun = dayLight(point_ws,diffuse);
 	float kind = round(COLOR.a*255.0);
-	if (kind >= 32.0) { kind = 3.0; }
+	if (kind >= 32.0 && kind < 96.0) { kind = 3.0; }
 	vec3 tint = COLOR.rgb;
 	vec3 c = tint;
 	if (kind == 2.0) {
@@ -96,7 +96,7 @@ void fragment() {
 		c = vehicleColor(kind,zr_body.xyz,point_ws,tint,n,v,sun,inTunnel(zr_road.x),zr_body.w,zr_height,mat3(zr_axis_x,zr_axis_y,zr_axis_z),zr_road);
 		if (kind == 18.0) { c=mix(c,vec3(1.0,.10,.035),zr_braking*.58*smoothstep(.16,.55,tint.r)); }
 		if (kind == 19.0) { c+=vec3(.29,.32,.39)*inTunnel(zr_road.x)*smoothstep(.45,.88,tint.b); }
-	} else if (kind == 0.0 || kind == 1.0 || (kind >= 21.0 && kind <= 31.0)) {
+	} else if (kind == 0.0 || kind == 1.0 || (kind >= 21.0 && kind <= 31.0) || (kind >= 96.0 && kind <= 100.0)) {
 		c = streetColor(kind,point_ws,tint,n,v,zr_route,sun,diffuse,dist);
 	} else if (kind == 5.0) {
 		c = tint*(1.0+.13*sin(TIME*6.0+point_ws.x*.5));

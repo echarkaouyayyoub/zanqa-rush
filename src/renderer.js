@@ -21,7 +21,14 @@ function gpu(canvas) {
   // the CPU, stream only the tiles visible on a given frame to the GPU,
   // and retire the least recently viewed tiles at a fixed memory budget.
   const cityResidents=new Map();let cityBytes=0;
-  const cityBudget=160*1024*1024;
+  let cityBudget=160*1024*1024;
+  let materialTexture=null;
+  const aniso=gl.getExtension('EXT_texture_filter_anisotropic')||gl.getExtension('WEBKIT_EXT_texture_filter_anisotropic');
+  function textureQuality(high){
+    if(!aniso||!materialTexture)return;
+    gl.activeTexture(gl.TEXTURE1);gl.bindTexture(gl.TEXTURE_2D,materialTexture);
+    gl.texParameterf(gl.TEXTURE_2D,aniso.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(gl.getParameter(aniso.MAX_TEXTURE_MAX_ANISOTROPY_EXT),high?4:2));
+  }
   function trimCity(){
     for(const [model,bytes] of cityResidents){
       if(cityBytes<=cityBudget)break;
@@ -96,7 +103,8 @@ function gpu(canvas) {
     for(const [unit,name,pixels,channels] of [[0,'sunMap',depth,1],[1,'surfaceMap',surface,4]]){
       const size=Math.sqrt(pixels.length/channels);
       gl.activeTexture(gl.TEXTURE0+unit);
-      gl.bindTexture(gl.TEXTURE_2D,gl.createTexture());
+      const texture=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,texture);
+      if(unit)materialTexture=texture;
       gl.texImage2D(gl.TEXTURE_2D,0,channels===1?gl.R8:gl.RGBA8,size,size,0,
         channels===1?gl.RED:gl.RGBA,gl.UNSIGNED_BYTE,pixels);
       gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,unit?gl.LINEAR:gl.NEAREST);
@@ -106,6 +114,7 @@ function gpu(canvas) {
       if(unit)gl.generateMipmap(gl.TEXTURE_2D);
       gl.uniform1i(gl.getUniformLocation(p,name),unit);
     }
+    textureQuality(!mobile&&!constrained);
     program=undefined;
   }
   // Desktop shadows use 16 MiB R8; low-memory/touch devices retain the
@@ -113,11 +122,47 @@ function gpu(canvas) {
   const mobile=globalThis.matchMedia?.('(pointer: coarse)')?.matches===true;
   const constrained=(globalThis.navigator?.deviceMemory??8)<4;
   const lightSize=Math.min(mobile||constrained?2048:4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)||2048);
-  return {upload,uploadCity,draw,lighting,lightSize,clear(){
+  return {upload,uploadCity,draw,lighting,lightSize,autoQuality:mobile||constrained?'balanced':'high',setQuality(mode){cityBudget=(mode==='balanced'?90:160)*1024*1024;textureQuality(mode==='high');},clear(){
     trimCity();
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
   }};
+}
+// Spatially index static bounds once. Near-detail hysteresis prevents repeated
+// uploads/visibility changes near a distance threshold at racing speed.
+function cityVisibility(groups) {
+  const cell=180,grid=new Map(),always=[],active=new Set(),maxRange=448;
+  const key=(x,z)=>x+':'+z;
+  const level=g=>g.level??(g.detail?1:0);
+  const bounds=g=>g.bounds?.length===6?[g.bounds[0],g.bounds[2],g.bounds[3],g.bounds[5]]:g.bounds;
+  function cells(box,visit){
+    for(let x=Math.floor(box[0]/cell);x<=Math.floor(box[2]/cell);x++)
+      for(let z=Math.floor(box[1]/cell);z<=Math.floor(box[3]/cell);z++)visit(key(x,z));
+  }
+  for(const g of groups){
+    const b=bounds(g);if(!b?.every(Number.isFinite)||b.length!==4){always.push(g);continue;}
+    cells(b,k=>{let a=grid.get(k);if(!a)grid.set(k,a=[]);a.push(g);});
+  }
+  return (eye,front,right,fov,aspect,profile,showcase)=>{
+    const candidates=new Set(always),next=new Set(),ranges=profile==='balanced'?[430,140,36]:[430,185,58];
+    cells([eye[0]-maxRange,eye[2]-maxRange,eye[0]+maxRange,eye[2]+maxRange],k=>{for(const g of grid.get(k)||[])candidates.add(g);});
+    for(const g of candidates){
+      const b=bounds(g);if(!b?.length){next.add(g);continue;}
+      const [x,z,a,d]=b,dx=Math.max(x-eye[0],0,eye[0]-a),dz=Math.max(z-eye[2],0,eye[2]-d);
+      const cx=(x+a)*.5-eye[0],cz=(z+d)*.5-eye[2],radius=Math.hypot(a-x,d-z)*.5;
+      const k=level(g),range=(ranges[k]??ranges[0])+(active.has(g)?(k===0?12:8):0);
+      const ahead=cx*front[0]+cz*front[2];
+      if(dx*dx+dz*dz>=range*range||ahead<-radius-16)continue;
+      if(!showcase){
+        const depth=ahead/(Math.hypot(front[0],front[2])||1);
+        const side=Math.abs(cx*right[0]+cz*right[2]);
+        if(side-radius>Math.max(0,depth+radius)*Math.tan(fov*.5)*aspect+18)continue;
+      }
+      next.add(g);
+    }
+    active.clear();for(const g of next)active.add(g);
+    return [...next];
+  };
 }
 function Renderer(driver) {
   const {upload,draw}=driver;
@@ -126,6 +171,8 @@ function Renderer(driver) {
   const sun=driver.lighting?sunlight(driver.lightSize||2048,cityMode?network.bounds:null):null;
   const sink=m=>{sun?.cast(m);return cityMode&&driver.uploadCity?driver.uploadCity(m):upload(m);};
   const world=cityMode?makeCityWorld(network,sink):makeWorld(sink),identity=basis(),zero=[0,0,0];
+  const visibleCity=cityMode?cityVisibility(world.groups):null;
+  let quality=driver.autoQuality||'high';
   const point=c=>cityMode&&Number.isFinite(c.cityX)?City.point(c):Sim.point(c.s,c.x);
   const parked=(color,model,course)=>{
     const r=network.roads.find(r=>r.length2>144)||network.roads[0];
@@ -295,20 +342,13 @@ function Renderer(driver) {
     const shared={eye,view,lens,time,shift,sunProjection:sun?.projection??[72,360,640],cityMode:cityMode?1:0,isRealMap:cityMode||Sim.map?1:0,roadHalf:Sim.half};
     const base={...shared,origin:zero,rot:identity,road:[0,0],wheelSpin:0,wheelSpinSplit:0,steering:[0,0],braking:0,chassis:identity,chassisOffset:zero,shadowDir:[0,0],frontWheel:carFrontWheel("zr27"),rearWheel:carRearWheel("zr27"),vehicleBounds:[1.08,2.21,0]};
     draw(world.terrain,base);
-    const list=world.groups.filter(g=>{
-      if((cityMode||Sim.map)&&g.bounds){
+    const list=visibleCity?visibleCity(eye,front,right,fov,aspect,quality,showcase):world.groups.filter(g=>{
+      if(Sim.map&&g.bounds){
         const [x,z,a,b]=g.bounds.length===6?[g.bounds[0],g.bounds[2],g.bounds[3],g.bounds[5]]:g.bounds,dx=Math.max(x-eye[0],0,eye[0]-a),dz=Math.max(z-eye[2],0,eye[2]-b);
         const centerX=(x+a)*.5-eye[0],centerZ=(z+b)*.5-eye[2],radius=Math.hypot(a-x,b-z)*.5;
-        const range=cityMode?(g.detail?175:430):350;
+        const range=350;
         const ahead=centerX*front[0]+centerZ*front[2];
         if(dx*dx+dz*dz>=range*range||ahead<-radius-16)return false;
-        if(cityMode&&!showcase){
-          // Conservative horizontal frustum: avoid uploading whole parallel
-          // blocks outside the view. Bounding radius and margin prevent pop-in.
-          const depth=ahead/(Math.hypot(front[0],front[2])||1);
-          const side=Math.abs(centerX*right[0]+centerZ*right[2]);
-          if(side-radius>Math.max(0,depth+radius)*Math.tan(fov*.5)*aspect+18)return false;
-        }
         return true;
       }
       const delta=Sim.wrap(g.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
@@ -353,5 +393,10 @@ function Renderer(driver) {
       effects(nearby,raceTime,base);
     }
   }
+  render.setQuality=value=>{
+    quality=value==='balanced'||value==='high'?value:(driver.autoQuality||'high');
+    driver.setQuality?.(quality);
+    return quality;
+  };
   return render;
 }

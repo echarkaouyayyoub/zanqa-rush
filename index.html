@@ -69,13 +69,15 @@
 <div id="overlay" hidden>
   <section class="panel" id="settings" hidden>
     <small>Garage　 /　 Réglages</small>
-    <h2>Son et effets</h2>
+    <h2>Réglages</h2>
     <label for="engine">Moteurs <output id="engineValue" for="engine"></output></label>
     <input type="range" id="engine" min="0" max="100" step="5">
     <label for="effects">Route, pneus et chocs <output id="effectsValue" for="effects"></output></label>
     <input type="range" id="effects" min="0" max="100" step="5">
     <label for="shake">Secousses de caméra <output id="shakeValue" for="shake"></output></label>
     <input type="range" id="shake" min="0" max="100" step="5">
+    <label for="quality">Détail graphique</label>
+    <select id="quality"><option value="auto">Automatique</option><option value="high">Élevé</option><option value="balanced">Équilibré</option></select>
     <button class="btn" id="toggleSound"></button>
     <button class="btn primary" id="closeSettings">Retour</button>
   </section>
@@ -95,13 +97,14 @@
     <h2 id="stopTitle">Pause</h2>
     <p id="stopHint">Rejoins la balise active par l’itinéraire de ton choix.</p>
     <button id="resume" class="btn primary">Reprendre</button>
-    <button class="btn" id="tuneRace">Son et effets</button>
+    <button class="btn" id="tuneRace">Son, image et effets</button>
     <button id="restart" class="btn">Recommencer</button>
     <button class="flat back">Quitter la course</button>
   </section>
   <section class="panel" id="results" hidden>
     <small>Classement　 /　 El Jadida</small><h2 id="outcome">Arrivée</h2>
     <div id="scores"></div><p id="record"></p>
+    <div id="legRecords" hidden><small>Étapes · écart au meilleur personnel</small><div class="legTimes"><div>Aller A → B<b id="outboundTime"></b></div><div>Retour B → A<b id="returnTime"></b></div></div></div>
     <button id="again" class="btn primary">Revanche · mêmes points</button>
     <button class="btn" id="newPoints">Nouveaux points</button>
     <button class="flat back">Menu principal</button>

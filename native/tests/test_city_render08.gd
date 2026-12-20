@@ -12,6 +12,13 @@ func _run() -> void:
 	var scene := preload("res://scenery.gd").new()
 	root.add_child(scene)
 	scene.setup(sim,city)
+	if scene.set_quality("high")!="high" or not is_equal_approx(scene._detail_range(2,false),58.0) or not is_equal_approx(scene._detail_range(2,true),66.0):
+		push_error("High LOD or exit hysteresis mismatch.");quit(1);return
+	if scene.set_quality("balanced")!="balanced" or not is_equal_approx(scene._detail_range(1,false),140.0) or not is_equal_approx(scene._detail_range(2,false),36.0):
+		push_error("Balanced LOD ranges mismatch.");quit(1);return
+	if scene._level.size()!=scene._groups.size() or not 2 in scene._level or scene._visibility_grid.is_empty():
+		push_error("Missing baked detail levels or spatial index.");quit(1);return
+	scene.set_quality("auto")
 	var c: Dictionary = sim.create([{"id":"p","name":"Pilote","color":sim.colors[0],"model":"golf"}]).cars[0]
 	var index: int = city.points[0]
 	var pos: Vector2 = city.nodes[index]
@@ -57,7 +64,7 @@ func _run() -> void:
 	if absf(north.x)>.005 or north.y>=0:
 		push_error("Overview not north-up");quit(1);return
 	map.queue_free()
-	print("City render 0.9 OK: world pose, reverse, shortest-arc chase, marker and heading-up local map.")
+	print("City render 0.10 OK: detail tiers, quality profiles, world pose, reverse, shortest-arc chase, marker and heading-up local map.")
 	scene.queue_free()
 	await process_frame
 	quit()

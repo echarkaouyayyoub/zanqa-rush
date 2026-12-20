@@ -8,8 +8,19 @@ vec3 vehicleReflection(vec3 r,vec3 ray,vec3 world,vec2 lane,float height,
   float side=sign(ray.x);
   float across=max(.11,abs(ray.x));
   float run=lane.x;
-  if(cityMode>.5)run=world.x*.44+world.z*.89;
+
   float offset=lane.y;
+  // Fixed city frame: the procedural reflection no longer rotates with the
+  // car. World-space sky ray and road-aligned proxy stay stable during yaw.
+  if(cityMode>.5){
+    const vec2 cityAlong=vec2(.441,.897);
+    const vec2 cityAcross=vec2(.897,-.441);
+    ray=vec3(dot(r.xz,cityAcross),r.y,-dot(r.xz,cityAlong));
+    run=dot(world.xz,cityAlong);
+    offset=0.;
+    side=sign(ray.x);
+    across=max(.11,abs(ray.x));
+  }
   float h=max(0.,r.y);
   vec3 env=vec3(.055,.061,.078);
   if(tunnel<1. && ray.y>-.16){
@@ -33,7 +44,7 @@ vec3 vehicleReflection(vec3 r,vec3 ray,vec3 world,vec2 lane,float height,
       float facade=(1.-smoothstep(roof-width,roof+width,wall.y))*coverage*(1.-coast);
       vec2 panes=abs(fract(wall/vec2(2.4,3.1))-.5);
       float pane=1.-smoothstep(.10,.28+.3*width,max(panes.x,panes.y*.8));
-      vec3 stucco=mix(vec3(.16,.21,.28),vec3(1.02,.76,.47),.5+.47*side);
+      vec3 stucco=mix(vec3(.20,.25,.31),vec3(.91,.75,.55),.5+.44*side);
       stucco*=.65+.45*seed;
       stucco*=1.-.86*pane-.12*smoothstep(.38,.47,panes.y);
       env=mix(env,stucco,facade);
@@ -69,7 +80,7 @@ vec3 vehicleReflection(vec3 r,vec3 ray,vec3 world,vec2 lane,float height,
     float width=.02+t*blur;
     float dash=1.-smoothstep(.05,.095+width,abs(x-2.9));
     float line=1.-smoothstep(.05,.12+width,abs(x-8.05));
-    float edge=max(dash*(1.-smoothstep(2.8,3.1,z)),line);
+    float edge=max(dash*(1.-smoothstep(2.8,3.1,z)),line)*(1.-.82*cityMode);
     vec3 roadColor=vec3(.039,.045,.059)+vec3(.61,.59,.5)*edge/(1.+8.*width);
     roadColor*=1.-.67*tunnel;
     env=mix(env,roadColor,smoothstep(.01,.11,-ray.y));
@@ -144,6 +155,7 @@ vec3 vehicleColor(float kind,vec3 pos,vec3 world,vec3 tint,vec3 n,vec3 v,
   }
   vec2 lane=road+vec2(-pos.z,pos.x);
   vec3 env=vehicleReflection(r,ray,world,lane,height,tunnel,facing,blur);
+  env*=1.-cityMode*.23*(1.-sun)*(1.-.65*upward);
   // Trowbridge-Reitz (GGX) microfacet lobe, Schlick-Smith visibility.
   // A wider roughness on stamped metal/plastic and a second clearcoat
   // dielectric on the body. Derivative floor avoids specular aliasing.

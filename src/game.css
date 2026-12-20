@@ -50,6 +50,11 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
 .panel input{padding:12px;user-select:text;-webkit-user-select:text;border:1px solid #65748c88;border-radius:7px;width:100%;margin-top:7px;background:#1b2940}
 .panel label{color:#c1cfe0}
 #settings label{display:flex;align-items:center;justify-content:space-between;font-size:clamp(10px,2.9vw,12px)}
+#settings select{display:block;width:100%;margin:8px 0 4px;padding:9px;border:1px solid #65748c88;border-radius:7px;color:#fff;background:#1b2940;font:15px Sans,Arial,sans-serif}
+#settings select:focus-visible{outline:2px solid var(--pop)}
+#legRecords{padding:10px 0 4px;border-top:1px solid #ffffff24}
+.legTimes{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:10px;font-size:12px;color:#ccdce3}
+.legTimes b{display:block;margin-top:4px;color:var(--cyan);font-size:14px}
 #settings output{color:var(--cyan);letter-spacing:0;font-size:15px}
 #settings input{display:block;margin:0 0 10px;height:34px;accent-color:var(--pop);cursor:pointer;padding:0;touch-action:pan-y}
 #hud #message.heavy{color:#ffbe83}
@@ -200,7 +205,7 @@ h2{font:clamp(36px,6vh,60px)/1 Race,sans-serif;text-transform:uppercase;margin:.
 #speedo{background:linear-gradient(155deg,#0c1c2aeb,#071421ed);padding:12px 16px;border:1px solid #8ba9bc36;border-radius:14px;width:clamp(142px,15vw,235px);bottom:3.5%;right:2.5%}
 #speed{font-size:4em}
 #keys{bottom:4%;font-size:11px;color:#d9e4e9}
-#message{top:17%;font-size:clamp(11px,1.1vw,16px)}
+#message{top:17%;font-size:clamp(11px,1.1vw,16px);max-width:92vw;white-space:normal;text-align:center}
 @media(pointer:coarse),(max-width:740px){#mapPanel,#speedo{bottom:25%}#mapPanel{width:clamp(90px,18vh,145px)}#speedo{width:115px;padding:7px 9px}#hudMapCredit{bottom:23%}#mapPanel.overview{bottom:50%;width:min(72vh,83vw)}#navigation{padding:6px 10px;gap:6px;min-width:115px}#bearing{font-size:27px;width:25px}#navigation b{font-size:21px}#targetCaption{display:none}}
 @media(orientation:portrait){.intro{position:absolute;left:7%;top:35%;margin:4px 0;width:85%;font-size:13px}.trackInfo{top:32%}#garage{bottom:23%;padding:12px 16px}#mapPanel,#speedo{bottom:18%}#hudMapCredit{bottom:16.5%}#mapPanel.overview{bottom:50%;width:88vw}#navigation{top:13%;left:50%;min-width:145px}#message{top:24%}}
 @media(max-height:480px) and (orientation:landscape){.intro{font-size:11px;margin:.5em 0}#garage{padding:7px 10px}#navigation{top:4%;padding:5px 8px}#navigation b{font-size:20px}#bearing{font-size:25px}#targetCaption{display:none}#message{top:23%}#mapPanel{width:24vh}}
