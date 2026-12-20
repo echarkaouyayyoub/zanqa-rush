@@ -146,8 +146,12 @@ func setup(sim: RefCounted, city_sim: RefCounted = null) -> void:
 	_shade.shader = SHADOW
 	var depth := FileAccess.get_file_as_bytes("res://generated/sun.bin")
 	var surface := FileAccess.get_file_as_bytes("res://generated/surface.bin")
-	if depth.size() == 2048*2048 and surface.size() == 512*512*4:
-		var depth_image := Image.create_from_data(2048,2048,false,Image.FORMAT_R8,depth)
+	var shadow_size := roundi(sqrt(float(depth.size())))
+	if shadow_size in [2048,4096] and depth.size() == shadow_size*shadow_size and surface.size() == 512*512*4:
+		var depth_image := Image.create_from_data(shadow_size,shadow_size,false,Image.FORMAT_R8,depth)
+		# Retain a small GPU budget on mobile while desktop keeps finer shadows.
+		if OS.has_feature("mobile") and shadow_size > 2048:
+			depth_image.resize(2048,2048,Image.INTERPOLATE_NEAREST)
 		var surface_image := Image.create_from_data(512,512,false,Image.FORMAT_RGBA8,surface)
 		surface_image.generate_mipmaps()
 		var sun_tex := ImageTexture.create_from_image(depth_image)
@@ -328,6 +332,24 @@ func _draw_car(slot: int, c: Dictionary, race_time := 0.0) -> Transform3D:
 	return root.transform
 
 
+
+## Interior spring-arm sweep on the same legal space as the car. A camera
+## endpoint on another road must not be reached through an intervening facade.
+func _city_camera_sweep(pos: Vector2, angle: float, desired: float) -> float:
+	if _city_sim == null:
+		return desired
+	var back := Vector2(sin(angle), cos(angle))
+	var safe := 0.0
+	var distance := 0.35
+	while distance <= desired + 0.001:
+		if not _city_sim.on_road(pos+back*distance):
+			return safe
+		safe = distance
+		distance += 0.35
+	if _city_sim.on_road(pos+back*desired):
+		return desired
+	return safe
+
 func _camera_kick(car: Dictionary, road: Dictionary, now: float, shake: float) -> Vector3:
 	var kick: Vector3 = Vector3.UP * (0.024 * car.get("grind", 0.0) * sin(now * 73.0))
 	var hit = car.get("impact")
@@ -393,14 +415,14 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 	elif player.has("cityX"):
 		progress = 0.0
 		var p := _point(player)
-		var drift := 0.0 if player.get("reverse",false) else clampf(atan2(player.vx,maxf(3.0,player.v)),-.54,.54)
-		var angle: float = p.yaw-drift*.35
-		var desired_fov := 57.0+minf(player.v,66.0)*.14
-		var desired_distance: float = 7.55+player.v*.014
+		var drift := 0.0 if player.get("reverse",false) else clampf(atan2(player.vx,maxf(3.0,player.v)),-.42,.42)
+		var angle: float = p.yaw-drift*.22
+		var desired_fov := 59.0+minf(player.v,66.0)*.14
+		var desired_distance: float = 7.4+player.v*.023
 		var elapsed: float = race_time-_chase.get("time",race_time)
 		var position := Vector2(p.x,p.z)
 		if _chase.is_empty() or _chase.get("id")!=player.id or elapsed<0.0 or elapsed>.5 or position.distance_to(_chase.get("position",position))>36.0:
-			_chase = {"id":player.id,"angle":angle,"fov":desired_fov,"distance":desired_distance,"time":race_time,"position":position}
+			_chase = {"id":player.id,"angle":angle,"fov":desired_fov,"distance":desired_distance,"arm":desired_distance,"time":race_time,"position":position}
 			_wheel_phases.clear()
 		else:
 			_chase.angle = lerp_angle(_chase.angle,angle,1.0-exp(-elapsed*7.8))
@@ -408,14 +430,20 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 			_chase.distance = lerpf(_chase.distance,desired_distance,1.0-exp(-elapsed*4.5))
 			_chase.time = race_time
 			_chase.position = position
-		var distance: float = _chase.distance
+		_chase.angle = p.yaw+clampf(wrapf(float(_chase.angle)-p.yaw,-PI,PI),-.42,.42)
+		var safe := _city_camera_sweep(position,_chase.angle,_chase.distance)
+		if safe < 3.2:
+			var behind := _city_camera_sweep(position,p.yaw,_chase.distance)
+			if behind > safe:
+				_chase.angle = p.yaw
+				safe = behind
+		_chase.arm = minf(safe,float(_chase.get("arm",_chase.distance))+maxf(0.0,elapsed)*8.0)
+		var distance := maxf(.7,_chase.arm)
 		var back := Vector2(sin(_chase.angle),cos(_chase.angle))
-		while distance>2.8 and _city_sim!=null and not _city_sim.on_road(position+back*distance):
-			distance -= .45
-		var rise: float = (_chase.distance-distance)*.38
+		var rise := minf(2.25,(_chase.distance-distance)*.38)
 		eye = Vector3(p.x+back.x*distance,p.y+2.82+rise,p.z+back.y*distance)+_camera_kick(player,p,race_time,shake)
 		var look := 8.4+minf(player.v,65.0)*.065
-		target = Vector3(p.x-back.x*look,p.y+1.05,p.z-back.y*look)
+		target = Vector3(p.x+p.fx*look,p.y+1.05,p.z+p.fz*look)
 		_camera.set_perspective(float(_chase.fov)*(1.15 if aspect<1.0 else 1.0),0.1,950.0)
 		_camera.look_at_from_position(eye,target,Vector3.UP)
 		_effects.begin_frame(race_time,_camera.transform)
@@ -492,7 +520,15 @@ func update_view(cars: Array, player: Dictionary, paint: String, race_time := 0.
 			var radius := Vector2(float(bounds[2])-float(bounds[0]),float(bounds[3])-float(bounds[1])).length()*.5
 			var render_range := (175.0 if _detail[i] else 430.0) if _city_world else 350.0
 			var dist_sq := dx*dx+dz*dz
-			_groups[i].visible = dist_sq<render_range*render_range and center.dot(Vector2(forward.x,forward.z))>=-radius-16.0
+			var horizontal := Vector2(forward.x,forward.z)
+			var ahead := center.dot(horizontal)
+			_groups[i].visible = dist_sq<render_range*render_range and ahead>=-radius-16.0
+			if _city_world and _groups[i].visible and not player.is_empty() and inspection.is_empty():
+				var right := Vector2(_camera.basis.x.x,_camera.basis.x.z).normalized()
+				var depth := ahead/maxf(horizontal.length(),0.001)
+				var side := absf(center.dot(right))
+				if side-radius > maxf(0.0,depth+radius)*tan(deg_to_rad(_camera.fov)*0.5)*aspect+18.0:
+					_groups[i].visible = false
 			if _city_world and _groups[i].visible and not _loaded_tiles.has(i):
 				for model: MeshInstance3D in _groups[i].get_children():
 					model.mesh = _model_resource(int(model.get_meta("zr_mesh_index")))

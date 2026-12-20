@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {createHash} from 'node:crypto';
 import vm from 'node:vm';
 
 const ctx={};
@@ -22,6 +23,41 @@ test('Baked sunlight is deterministic and records elevated geometry, not road pa
   assert.equal(grain.length,128*128*4);
   assert.deepEqual(grain,surfaceGrain(128));
   assert.ok(new Set(grain).size>180);
+});
+
+test('The licensed surface atlas has four complete, periodic and independent material channels',()=>{
+  const tile=surfaceGrain(256),size=512,pixels=surfaceGrain(size);
+  assert.equal(tile.length,256*256*4);
+  assert.equal(createHash('sha256').update(tile).digest('hex'),'0446e93c3347f7db108487d49ad6aa10a71f854d8e670991da27518161858c50');
+  assert.equal(pixels.length,size*size*4);
+  assert.deepEqual(pixels,surfaceGrain(size));
+  // A periodic bilinear tile boundary should have no sharp seam above its
+  // natural pixel variation. R asphalt, G height, B plaster, A sand/rocks.
+  for(let k=0;k<4;k++){
+    let dx=0,dy=0,sx=0,sy=0,sum=0,squared=0;
+    for(let y=0;y<size;y++)for(let x=0;x<size;x++){
+      const i=(y*size+x)*4+k,a=pixels[i];
+      sum+=a;squared+=a*a;
+      if(x<size-1)dx+=Math.abs(a-pixels[i+4]);
+      else sx+=Math.abs(a-pixels[(y*size)*4+k]);
+      if(y<size-1)dy+=Math.abs(a-pixels[i+size*4]);
+      else sy+=Math.abs(a-pixels[x*4+k]);
+    }
+    const mean=sum/(size*size),std=Math.sqrt(squared/(size*size)-mean*mean);
+    assert.ok(mean>120&&mean<137&&std>10,'normalised photographic material '+k);
+    assert.ok(sx<=1.6*dx/(size-1)&&sy<=1.6*dy/(size-1),'periodic boundary '+k);
+  }
+  let differing=0;
+  for(let i=0;i<pixels.length;i+=4)if(pixels[i]!==pixels[i+2]&&pixels[i+1]!==pixels[i+3])differing++;
+  assert.ok(differing>size*size*.87,'material channels must not be duplicates');
+});
+
+test('The native street shader is identical to the WebGL material and shadow functions',()=>{
+  const web=vm.runInNewContext('cityGL',ctx).trim()
+    .replace(/\b(\d+)\.(?!\d)/g,'$1.0')
+    .replace(/\bhash\(/g,'grain_at(');
+  const native=fs.readFileSync(new URL('../native/city.gdshaderinc',import.meta.url),'utf8').trim();
+  assert.equal(native,web);
 });
 
 test('Road coordinates survive bends and all new material IDs fit the native pack',()=>{

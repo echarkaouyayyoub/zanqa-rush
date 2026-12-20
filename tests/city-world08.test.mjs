@@ -42,3 +42,48 @@ test('city scenery shares the traversable streets, concave footprint and real co
     }
   }
 });
+
+test('adapted El Jadida widths include traversable shoulders, painted lanes and separate pavements',()=>{
+  const network=ctx.City.prepare({
+    id:'el-jadida-city-fixture',bounds:[-25,-50,115,50],
+    nodes:[[0,0],[45,0],[90,0],[45,38],[45,-36]],
+    edges:[[0,1,2.5,2],[1,2,2.5,2],[1,3,2.4,1],[1,4,1.6,0]],
+    coast:[],land:[[[-25,-50],[115,-50],[115,50],[-25,50]]],
+    buildings:[
+      {id:4,points:[[10,4],[32,4],[32,17],[10,17]],levels:3,type:'commercial'},
+      {id:5,points:[[58,-19],[80,-19],[80,-10],[58,-10]],levels:3}
+    ],surfaces:[]
+  });
+  const meshes=[];
+  const world=ctx.makeCityWorld(network,m=>(meshes.push(Array.from(m.data)),meshes.length-1));
+  assert.equal(network.roads[0].pavedHalf,6.25);
+  assert.equal(network.roads[0].half,7);
+  assert.equal(network.roads[2].half,5.4);
+  assert.equal(network.roads[3].half,3.3);
+  assert.ok(world.stats.shoulderTriangles>0&&world.stats.roadMarkings>0);
+  assert.equal(world.stats.clippedBuildings,1);
+
+  const triangles=meshes.flatMap(m=>Array.from({length:m.length/30},(_,i)=>m.slice(i*30,(i+1)*30)));
+  const projectedContains=(t,x,z)=>{
+    const cross=(ax,az,bx,bz)=>(bx-ax)*(z-az)-(bz-az)*(x-ax);
+    const area=(t[10]-t[0])*(t[22]-t[2])-(t[12]-t[2])*(t[20]-t[0]);
+    if(Math.abs(area)<1e-7)return false;
+    return [cross(t[0],t[2],t[10],t[12]),cross(t[10],t[12],t[20],t[22]),cross(t[20],t[22],t[0],t[2])]
+      .every(s=>s*area>=-1e-6);
+  };
+  const surface=(kind,x,z)=>triangles.some(t=>t[9]===kind&&(kind!==24||t[1]>-.006)&&projectedContains(t,x,z));
+  // Between junctions, independently test visual and simulation footprints.
+  assert.ok(surface(1,17,6.20));
+  assert.ok(!surface(1,17,6.70));
+  assert.ok(surface(24,17,6.70));
+  assert.ok(ctx.City.onRoad(network,17,6.70));
+  assert.ok(!surface(1,17,7.10)&&!surface(24,17,7.10));
+  assert.ok(!ctx.City.onRoad(network,17,7.10));
+  assert.ok(surface(26,66,-8.2),'sidewalk beyond shoulder');
+  assert.ok(!ctx.City.onRoad(network,66,-8.2),'curb cannot block a pass');
+  assert.ok(surface(1,45,0),'unpartitioned intersection');
+  assert.ok(triangles.some(t=>t[9]===25&&Math.abs(Math.abs(t[2])-3.125)<.1),'four-lane boulevard paint');
+  for(const t of triangles.filter(t=>[21,22,23,29].includes(t[9]))){
+    for(let i=0;i<30;i+=10)assert.ok(!ctx.City.onRoad(network,t[i],t[i+2]),'facade or detail intrudes on traversable shoulder');
+  }
+});

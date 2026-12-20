@@ -6,7 +6,7 @@ import '../src/sim.js';
 
 // Trace Web Audio scheduling, including the automation normally performed in the audio thread.
 function apparatus(stereo=true) {
-  const sources=[],pans=[],events={};
+  const sources=[],pans=[],events={},waves=[],filters=[],gains=[];
   const param=()=>({
     value:0,
     setTargetAtTime(x,t,d){assert.ok(Number.isFinite(d)&&d>0);this.setValueAtTime(x,t);},
@@ -14,24 +14,24 @@ function apparatus(stereo=true) {
     exponentialRampToValueAtTime(x,t){assert.ok(x>0);this.setValueAtTime(x,t);},
     linearRampToValueAtTime(x,t){this.setValueAtTime(x,t);}
   });
-  const node=()=>({connect(out){assert.ok(out);this.out=out;}});
+  const node=()=>({connect(out){assert.ok(out);this.out=out;},disconnect(){this.disconnected=true;}});
   const source=()=>({...node(),frequency:param(),playbackRate:param(),
-    setPeriodicWave(){this.continuous=true;},
+    setPeriodicWave(wave){this.continuous=true;this.wave=wave;},
     start(){sources.push(this);},stop(){this.stopped=true;}});
   const context={
     state:'running',currentTime:0,sampleRate:44100,destination:node(),
-    createWaveShaper:node, createGain:()=>({...node(),gain:param()}),
+    createWaveShaper:node, createGain:()=>{const g={...node(),gain:param()};gains.push(g);return g;},
     createBuffer(_,n,rate){
       const samples=new Float32Array(n);
       return {getChannelData:()=>samples,duration:n/rate,sampleRate:rate};
     },
-    createPeriodicWave:()=>({}),
-    createBiquadFilter:()=>({...node(),Q:param(),frequency:param()}),
+    createPeriodicWave:(real,imag)=>{const wave={real,imag};waves.push(wave);return wave;},
+    createBiquadFilter:()=>{const f={...node(),Q:param(),frequency:param(),gain:param()};filters.push(f);return f;},
     createDelay:()=>({...node(),delayTime:param()}),
     createOscillator:source,createBufferSource:source
   };
   if(stereo)context.createStereoPanner=()=>{const pan=param();pans.push(pan);return {...node(),pan};};
-  const env={Sim,addEventListener:(e,f)=>events[e]=f,AudioContext:function(){return context;}};
+  const env={Sim,atob,addEventListener:(e,f)=>events[e]=f,AudioContext:function(){return context;}};
   runInNewContext(readFileSync(new URL('../src/audio.js',import.meta.url),'utf8'),env);
   env.Sound.unlock();
   const {cars}=Sim.create([{id:'me'},{id:'rival'}]);
@@ -40,21 +40,21 @@ function apparatus(stereo=true) {
   Object.assign(rival,{v:32,gas:true,s:2});
   function frame(time){context.currentTime=time;env.Sound.drive([rival,me],me,time,Sim.length);}
   // Only the glass bank uses short PCM samples. Bursts use the two-second noise buffer.
-  const glass=()=>sources.filter(s=>s.buffer?.duration<1);
-  return {me,rival,sources,pans,events,frame,glass,sound:env.Sound};
+  const glass=()=>sources.filter(s=>!s.loop&&s.buffer?.duration<1);
+  return {me,rival,sources,pans,events,frame,glass,waves,filters,gains,sound:env.Sound};
 }
 
 test('Stereo engines wrap at finish, keep their voices and react to speed, road and interruptions',()=>{
   const {me,rival,sources,pans,events,frame,sound}=apparatus();
   frame(0);
-  assert.equal(sources.filter(s=>s.loop).length,2);
+  assert.equal(sources.filter(s=>s.loop).length,3);
   assert.ok(pans.some(p=>p.value>0));
   const n=sources.length,exhaust=sources.filter(s=>s.continuous)[3],pitch=exhaust.frequency.value;
   Object.assign(me,{s:820,v:49,brake:true,grind:.8,drift:true});
   rival.s=826;
   frame(.1);assert.equal(sources.length,n);assert.notEqual(exhaust.frequency.value,pitch);
   rival.s=1000;frame(.2);
-  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,1);
+  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,2);
   events.blur();frame(.3);assert.ok(sources.every(s=>s.stopped));
   events.focus();frame(.4);assert.ok(sources.some(s=>!s.stopped));
   sound.setLevels(0,0);frame(.5);assert.ok(sources.every(s=>s.stopped));
@@ -142,10 +142,83 @@ test('City audio attenuates actual world distance and pans by listener heading i
   Object.assign(me,{cityX:600,cityZ:-200,heading:0,worldVX:0,worldVZ:-30});
   Object.assign(rival,{cityX:610,cityZ:-204,heading:0,worldVX:0,worldVZ:-32});
   frame(0);
-  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,2);
+  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,3);
   assert.ok(pans.at(-2).value>.6);
   me.heading=Math.PI;frame(.1);
   assert.ok(pans.at(-2).value<-.6);
   rival.cityX=700;frame(.2);
-  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,1);
+  assert.equal(sources.filter(s=>s.loop&&!s.stopped).length,2);
+});
+
+test('Model-specific firing orders, offline mechanical texture and smooth gear changes',()=>{
+  const {me,rival,sources,frame,waves,sound}=apparatus();
+  // 4 model pairs, then the legacy kerb waveform. Intake pressure has
+  // energy at twice the cylinder firing order: 8, 12, 16 per cycle.
+  for (const [index,n] of [[1,4],[3,4],[5,6],[7,8]]) {
+    const w=waves[index];
+    const power=k=>Math.hypot(w.real[k],w.imag[k]);
+    assert.ok(power(n*2)>5*power(n*2+1),'model firing order');
+  }
+  // The embedded loop is mono 11.025 kHz and has an exactly joined seam.
+  rival.s=500;me.model='golf';me.v=47/3.6;frame(0);
+  const bed=sources.find(s=>s.loop&&s.buffer?.sampleRate===11025);
+  assert.ok(bed&&bed.buffer.duration>.8&&bed.buffer.duration<1);
+  const pcm=bed.buffer.getChannelData(0);
+  assert.equal(pcm.at(0),pcm.at(-1));
+  assert.ok(pcm.every(x=>Number.isFinite(x)&&Math.abs(x)<1));
+  let exhaust=sources.find(s=>s.wave===waves[2]);
+  assert.ok(exhaust);
+  const before=exhaust.frequency.value, initial=sources.length;
+  me.v=50/3.6;frame(.016);
+  // RPM cannot teleport across the ratio change on this render tick.
+  const after=exhaust.frequency.value;
+  assert.ok(after<before&&after>before*.65);
+  me.v=48/3.6;
+  for(let i=2;i<=20;i++)frame(i*.016);
+  assert.ok(exhaust.frequency.value<before*.70);
+  assert.equal(sources.length,initial); // no phase restart during gear change
+  me.model='m3';frame(.4);
+  assert.ok(exhaust.stopped&&sources.some(s=>s.wave===waves[4]&&!s.stopped));
+  me.model='mustang';frame(.5);
+  assert.ok(sources.some(s=>s.wave===waves[6]&&!s.stopped));
+  me.reverse=true;me.v=4;for(let i=1;i<=4;i++)frame(.5+i*.15);
+  assert.ok(sources.filter(s=>s.wave===waves[6]).at(-1).frequency.value<3900/120);
+  for(let i=0;i<5;i++){sound.resetRace();frame(i+1);assert.equal(sources.filter(s=>!s.stopped).length,5);}
+  sound.stop();assert.ok(sources.every(s=>s.stopped));
+});
+
+test('City tyre slip, gravel on shoulder and quiet urban environment respond continuously',()=>{
+  const {me,rival,sources,frame,filters}=apparatus();
+  Object.assign(me,{cityX:0,cityZ:0,heading:0,worldVX:0,worldVZ:-15,model:'golf',v:15,roadShoulder:0,vx:0,drift:false,brake:false});
+  Object.assign(rival,{cityX:1000,cityZ:1000});
+  frame(0);
+  // Filtered noise bands are independent, persistent voices.
+  const tyre=filters.find(f=>f.Q.value===14);
+  const gravel=filters.find(f=>f.Q.value===.8);
+  const ambience=filters.find(f=>f.Q.value===.55);
+  assert.ok(tyre && gravel && ambience);
+  assert.equal(tyre.out.gain.value,0);
+  assert.equal(gravel.out.gain.value,0);
+  assert.ok(ambience.out.gain.value>0);
+  me.vx=8;me.roadShoulder=.75;frame(.1);
+  assert.ok(tyre.out.gain.value>.2);
+  assert.ok(gravel.out.gain.value>.1);
+  me.vx=0;me.roadShoulder=0;frame(.2);
+  assert.equal(tyre.out.gain.value,0);
+  assert.equal(gravel.out.gain.value,0);
+  assert.equal(sources.filter(s=>!s.stopped).length,5);
+});
+
+test('Both offline builds embed the identical licensed acoustic recording',()=>{
+  const web=readFileSync(new URL('../src/audio.js',import.meta.url),'utf8');
+  const native=readFileSync(new URL('../native/sound.gd',import.meta.url),'utf8');
+  const pcm=s=>[...s.matchAll(/"([A-Za-z0-9+/=]+)"/g)].map(x=>x[1]).join('');
+  const data=pcm(web.split('const acousticPCM = [')[1].split('].join')[0]);
+  assert.equal(data,pcm(native.split('const ACOUSTIC_PCM := (')[1].split('\n)')[0]));
+  assert.equal(Buffer.from(data,'base64').length,9307);
+  for(const source of [web,native]){
+    assert.match(source,/CC0/);
+    assert.match(source,/opengameart\.org\/content\/racing-car-engine-sound-loops/);
+    assert.ok(source.includes('69d74b106509037ce547429e4c3f9ae906b0fffe88d0bb8b3b5a8b0cfc239048'));
+  }
 });

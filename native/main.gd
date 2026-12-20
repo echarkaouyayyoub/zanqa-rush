@@ -408,7 +408,7 @@ func _layout_map() -> void:
 	mini.size = map_box.size
 	mini.refresh_camera()
 	fields.map_caption.position = map_box.position-Vector2(0,23)
-	fields.map_caption.text = "RÉSEAU ROUTIER  ·  M POUR FERMER" if map_open else "N ↑  ·  CARTE LOCALE"
+	fields.map_caption.text = "RÉSEAU ROUTIER  ·  M POUR FERMER" if map_open else "CAP DU PILOTE  ·  CARTE LOCALE"
 	fields.osm.position = Vector2(map_box.position.x,map_box.end.y+1)
 	fields.map_button.position = Vector2(map_box.end.x-133,map_box.position.y+10) if map_open else Vector2(263,bottom-64)
 	fields.map_button.size = Vector2(124,40) if map_open else Vector2(112,46)
@@ -444,7 +444,7 @@ func _distance(m: float) -> String:
 func _record_key() -> String:
 	if race.is_empty():
 		return ""
-	return "city_%s_%d_%d_%s" % [str(city_data.get("id","map08")),int(race.city.from),int(race.city.to),model]
+	return "city09_%s_%d_%d_%s" % [str(city_data.get("id","map08")),int(race.city.from),int(race.city.to),model]
 
 
 func _results() -> void:

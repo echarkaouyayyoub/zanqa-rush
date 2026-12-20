@@ -133,9 +133,69 @@ func _run() -> void:
 	other.cityX = 180.0
 	sound.drive(cars,me,0.0,sim.length,false)
 	_check(not voices.rival0.playing, "Far city rival is inaudible independent of track coordinates")
+	# Offline recording is shared with the web build and loops without clicks.
+	var bed: AudioStreamWAV = sound._bank.acoustic
+	_check(bed.mix_rate == 11025 and bed.loop_end == 9307 and bed.loop_mode == AudioStreamWAV.LOOP_FORWARD, "Offline CC0 texture metadata")
+	_check(bed.data.decode_s16(0) == bed.data.decode_s16(bed.data.size()-2), "Mechanical texture seamless")
+	for profile in ["golf","m3","mustang"]:
+		var cylinders: int = sound.PROFILES[profile].pulses.size()
+		_check(cylinders == (4 if profile == "golf" else 6 if profile == "m3" else 8), "Model-specific firing cadence")
+		var engine: AudioStreamWAV = sound._bank[profile+"_engine"]
+		var induction: AudioStreamWAV = sound._bank[profile+"_intake"]
+		_check(engine.loop_end==4410 and engine.data != induction.data, "Separate exhaust and intake waves")
+		# Periodic intake has a strong second firing harmonic, eight,
+		# twelve or sixteen orders of the four-stroke cycle.
+		var energy: Array[float] = [0.0,0.0]
+		for i in 2:
+			var harmonic := cylinders*2+i
+			var re := 0.0
+			var im := 0.0
+			for j in induction.loop_end:
+				var value := float(induction.data.decode_s16(j*2))/32768.0
+				var theta := TAU*5.0*harmonic*j/induction.loop_end
+				re += value*cos(theta)
+				im += value*sin(theta)
+			energy[i] = sqrt(re*re+im*im)
+		_check(energy[0]>5.0*energy[1], "Intake firing order measured from sample bank")
+
+	sound.reset_race()
+	me.merge({"model":"golf","v":47.0/3.6,"gas":true,"brake":false,"grind":0.0,"drift":false,"vx":0.0,"roadShoulder":0.0},true)
+	sound.drive(cars,me,0.0,sim.length,false)
+	_check(voices.engine.stream == sound._bank.golf_engine and voices.intake.stream == sound._bank.golf_intake and voices.acoustic.playing, "Golf voice and recording layer")
+	_check(voices.ambience.playing and not voices.gravel.playing, "Quiet city, tarmac not gravel")
+	var before: float = sound._motors.engine.rpm
+	me.v = 50.0/3.6
+	sound._motor("engine",me,50.0,1.0,1.0,0.016,true)
+	var after: float = sound._motors.engine.rpm
+	_check(sound._motors.engine.gear == 1 and after < before and after > before*.65, "Shift RPM continuous")
+	me.v=48.0/3.6
+	for i in 19:
+		sound._motor("engine",me,48.0,1.0,1.0,.016,true)
+	_check(sound._motors.engine.gear == 1 and sound._motors.engine.rpm < before*.70, "Shift settling and hysteresis")
+	_check(voices.engine.stream == sound._bank.golf_engine, "No stream reload on shift")
+	me.v = 15.0
+	me.vx = 8.0
+	me.roadShoulder=.75
+	sound.drive(cars,me,.4,sim.length,false)
+	_check(voices.gravel.playing and voices.tyre.playing and sound._slip(me)>.7, "City shoulder and lateral slip")
+	me.vx=0.0
+	_check(is_zero_approx(sound._slip(me)), "Slip ceases at restored lateral grip")
+	me.model="m3"
+	sound.drive(cars,me,.5,sim.length,false)
+	_check(voices.engine.stream==sound._bank.m3_engine, "Six-cylinder stream")
+	me.model="mustang"
+	sound.drive(cars,me,.6,sim.length,false)
+	_check(voices.engine.stream==sound._bank.mustang_engine, "Eight-cylinder stream")
+	me.reverse=true
+	me.v=4.0
+	for i in 4:
+		sound._motor("engine",me,14.4,1,1,.15,true)
+	_check(sound._motors.engine.gear==0 and sound._motors.engine.rpm<3900.0, "Reverse gear and bounded RPM")
+	sound.stop_engine()
+	_check(sound._motors.is_empty() and not voices.acoustic.playing and not voices.gravel.playing and not voices.ambience.playing, "Retire added layers")
 	sound.queue_free()
 	await create_timer(0.4).timeout
 	_check(AudioServer.bus_count == initial, "Cleanup of private mixer buses")
 	if not failed:
-		print("Sound OK: stereo, gear shifts, road, crashes, mute, replay and cleanup.")
+		print("Sound OK: model firing order, CC0 loop, smooth RPM, shoulder, ambience, stereo, impacts, replay and cleanup.")
 	quit(1 if failed else 0)

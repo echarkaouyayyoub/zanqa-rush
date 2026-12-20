@@ -12,6 +12,7 @@ var _sim: RefCounted
 var grid: Dictionary = {}
 var points: Array = []
 var bounds := Rect2()
+var adapted := false
 
 
 func _cell(p: Vector2) -> Vector2i:
@@ -28,6 +29,7 @@ func setup(data: Variant) -> void:
 	grid.clear()
 	points.clear()
 	routes.clear()
+	adapted = str(data.get("id","")).begins_with("el-jadida-city-")
 	for xy: Array in data.nodes:
 		nodes.append(Vector2(xy[0], xy[1]))
 		links.append([])
@@ -37,10 +39,14 @@ func setup(data: Variant) -> void:
 		var j: int = edge[1]
 		var a := nodes[i]
 		var b := nodes[j]
-		var half: float = edge[2]
+		var source_half: float = edge[2]
+		var kind: int=edge[3]
+		var paved_half: float=maxf(source_half,[2.9,4.75,6.25][kind]) if adapted else source_half
+		var shoulder: float=[.4,.65,.75][kind] if adapted else .0
+		var half:=paved_half+shoulder
 		if i == j or a.distance_to(b) <= .03:
 			continue
-		var road := {"a":a, "b":b, "half":half, "kind":int(edge[3]),"i":i,"j":j,"id":roads.size(),"length":a.distance_to(b)}
+		var road := {"a":a, "b":b, "sourceHalf":source_half,"pavedHalf":paved_half,"shoulder":shoulder,"half":half, "kind":kind,"i":i,"j":j,"id":roads.size(),"length":a.distance_to(b)}
 		adjacency[i].append(roads.size())
 		adjacency[j].append(roads.size())
 		links[i].append(j)
@@ -93,7 +99,7 @@ func on_road(p: Vector2) -> bool:
 	for id: int in grid.get(_cell(p), []):
 		var road := roads[id]
 		var closest := Geometry2D.get_closest_point_to_segment(p, road.a, road.b)
-		if p.distance_squared_to(closest) <= pow(road.half - 0.55, 2):
+		if p.distance_squared_to(closest) <= pow(road.half, 2):
 			return true
 	return false
 
@@ -233,7 +239,7 @@ func _make_path(ids: Array) -> PackedVector2Array:
 	result.append(clean[-1])
 	return result
 
-func _support(p: Vector2,radius: float) -> Dictionary:
+func _support(p: Vector2,radius: float,paved:=false) -> Dictionary:
 	var best: float=-INF
 	var n:=Vector2.ZERO
 	for id: int in grid.get(_cell(p),[]):
@@ -241,7 +247,7 @@ func _support(p: Vector2,radius: float) -> Dictionary:
 		var q:=Geometry2D.get_closest_point_to_segment(p,road.a,road.b)
 		var delta:=p-q
 		var length:=delta.length()
-		var gap: float=road.half-radius-length
+		var gap: float=(road.pavedHalf if paved else road.half)-radius-length
 		if gap>best:
 			best=gap
 			n=delta.normalized()
@@ -262,6 +268,15 @@ func footprint(c: Dictionary,p: Vector2,h: float) -> Dictionary:
 
 func _valid(c: Dictionary,p: Vector2,h: float) -> bool:
 	return footprint(c,p,h).gap>=-.008
+
+func _shoulder_load(c: Dictionary,m: Dictionary,r: Vector2) -> float:
+	if not adapted:
+		return 0.0
+	var tread: float=m.width*.39
+	var p:=_position(c)
+	var a: float=_support(p+r*tread,0.0,true).gap
+	var b: float=_support(p-r*tread,0.0,true).gap
+	return .5*(clampf(-a/.45,0,1)+clampf(-b/.45,0,1))
 
 func _spawn(c: Dictionary,from: int,h: float,bots: int) -> void:
 	var f:=_forward(h)
@@ -311,7 +326,7 @@ func create(sim: RefCounted,paint: String,random:=Callable(),model: String="golf
 		var long:=false
 		for id: int in adjacency[p]:
 			var r:=roads[id]
-			if r.half>=3.5 and r.kind>=1:
+			if r.sourceHalf>=3.5 and r.kind>=1:
 				var q: Vector2=r.b if r.i==p else r.a
 				dirs.append((q-nodes[p]).normalized())
 				long=long or r.length*r.length>=360
@@ -354,7 +369,7 @@ func create(sim: RefCounted,paint: String,random:=Callable(),model: String="golf
 	var next: int=initial[1] if initial.size()>1 else links[first][0]
 	var h:=_heading(from,nodes[next])
 	for c: Dictionary in race.cars:
-		c.merge({"s":0.0,"x":0.0,"cityX":from.x,"cityZ":from.y,"heading":h,"reverse":false,"worldVX":0.0,"worldVZ":0.0,"cityPassed":false,"cityRoute":PackedVector2Array(),"routeIndex":1,"routeStuck":0.0,"routeRecover":0.0,"routePrev":-1,"cityRemaining":INF},true)
+		c.merge({"s":0.0,"x":0.0,"cityX":from.x,"cityZ":from.y,"heading":h,"reverse":false,"worldVX":0.0,"worldVZ":0.0,"cityPassed":false,"cityRoute":PackedVector2Array(),"routeIndex":1,"routeStuck":0.0,"routeRecover":0.0,"routePrev":-1,"routeLane":0.0,"routePass":0.0,"routeAttempts":0.0,"routeYield":0.0,"roadShoulder":0.0,"cityRemaining":INF},true)
 		_spawn(c,first,h,bots)
 		if c.bot:
 			_assign_route(c,first,second)
@@ -432,6 +447,10 @@ func _assign_route(c: Dictionary,start: int,end: int,avoid: int=-1) -> void:
 	c.routeIndex=1
 	c.routeStuck=0.0
 	c.routeRecover=0.0
+	c.routeLane=0.0
+	c.routePass=0.0
+	c.routeAttempts=0.0
+	c.routeYield=0.0
 	c.routePrev=ids[-2] if ids.size()>1 else -1
 
 func _nearest_node(p: Vector2) -> int:
@@ -445,6 +464,21 @@ func _nearest_node(p: Vector2) -> int:
 				node=k
 				gap=d
 	return node
+
+func _pass_corridor(race: Dictionary,c: Dictionary,p: Vector2,tgt: Vector2,line_a: Vector2,line_r: Vector2,line_h: float,f: Vector2,lane: float,leader_ahead: float) -> bool:
+	var offset:=line_r*lane
+	var start:=p+line_r*(lane-(p-line_a).dot(line_r))
+	var end:=tgt+offset
+	if not _valid(c,start,line_h) or not _valid(c,end,line_h) or not _valid(c,start.lerp(end,.5),line_h):
+		return false
+	for other: Dictionary in race.cars:
+		if other.id==c.id or other.finish!=null:
+			continue
+		var op:=_position(other)
+		var ahead: float=(op-p).dot(f)
+		if ahead>-8 and ahead<maxf(26,leader_ahead+7 if is_finite(leader_ahead) else 0.0) and absf((op-line_a).dot(line_r)-lane)<(_profile(c).width+_profile(other).width)*.5+.18:
+			return false
+	return true
 
 func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 	var p:=_position(c)
@@ -469,8 +503,12 @@ func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 	c.routeIndex=i
 	var aim:=path[i]
 	var look:=clampf(speed*.55+2.4,3.5,16)
-	var walked:=p.distance_to(aim)
-	var tgt:=aim
+	var prev:=path[i-1]
+	var edge:=aim-prev
+	var t:=clampf((p-prev).dot(edge)/maxf(.0001,edge.length_squared()),0,1)
+	var foot:=prev.lerp(aim,t)
+	var walked:=foot.distance_to(aim)
+	var tgt:=foot.lerp(aim,look/walked) if walked>look else aim
 	for j in range(i+1,path.size()):
 		if walked>=look:
 			break
@@ -480,6 +518,40 @@ func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 			break
 		walked+=l
 		tgt=path[j]
+	var line_a:=path[i-1]
+	var line_h:=_heading(line_a,path[i])
+	var line_r:=_right(line_h)
+	var f:=_forward(c.heading)
+	var rr:=_right(c.heading)
+	var leader: Dictionary={}
+	var leader_ahead:=INF
+	for other: Dictionary in race.cars:
+		if other.id==c.id or other.finish!=null:
+			continue
+		var d:=_position(other)-p
+		var ahead:=d.dot(f)
+		if ahead>4.5 and ahead<28 and absf(d.dot(rr))<1.95 and absf(_angle(other.heading-c.heading))<.38 and other.v<maxf(speed+1,21) and ahead<leader_ahead:
+			leader=other
+			leader_ahead=ahead
+	c.routePass=maxf(0,c.routePass-dt)
+	var lane: float=c.routeLane
+	var straight: bool=absf(_angle(line_h-c.heading))<.55 and absf(_angle(line_h-_heading(line_a,tgt)))<.38 and not c.reverse and c.routeRecover<=0 and (i<path.size()-1 or p.distance_to(aim)>35)
+	if straight and not leader.is_empty() and c.routePass==0:
+		var first: float=-2.05 if (_position(leader)-line_a).dot(line_r)>=0 else 2.05
+		for candidate: float in [first,-first]:
+			if _pass_corridor(race,c,p,tgt,line_a,line_r,line_h,f,candidate,leader_ahead):
+				lane=candidate
+				c.routePass=2.8
+				break
+	if not straight or (lane!=0 and not _pass_corridor(race,c,p,tgt,line_a,line_r,line_h,f,lane,leader_ahead)):
+		lane=0
+		c.routePass=0.0
+	elif lane!=0 and c.routePass==0 and leader.is_empty() and _pass_corridor(race,c,p,tgt,line_a,line_r,line_h,f,0.0,leader_ahead):
+		lane=0
+	c.routeLane=lane
+	if straight:
+		var damp:=clampf(_velocity(c).dot(line_r)*.55,-.9,.9)
+		tgt+=line_r*(lane-damp)
 	var error:=_angle(_heading(p,tgt)-c.heading)
 	var target_v:=minf(31-c.slot*1.2,_profile(c).top*.75)
 	var along:=p.distance_to(path[i])
@@ -504,19 +576,47 @@ func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 		target_v=5.2
 	if absf(error)>1 and not want_reverse:
 		target_v=minf(target_v,4.2)
-	var f:=_forward(c.heading)
-	var rr:=_right(c.heading)
 	for other: Dictionary in race.cars:
 		if other.id==c.id or other.finish!=null:
 			continue
+		# Observe the direction of travel rather than the chassis direction.
+		var direction: float=-1.0 if want_reverse else 1.0
 		var delta:=_position(other)-p
-		var ahead:=delta.dot(f)
+		var ahead:=delta.dot(f)*direction
 		if ahead>0 and ahead<26 and absf(delta.dot(rr))<1.9 and absf(_angle(c.heading-other.heading))<1.3:
 			target_v=minf(target_v,maxf(0,other.v+(ahead-5-speed*.30)*.85))
 	c.routeStuck=c.routeStuck+dt if speed<.6 else maxf(0,c.routeStuck-dt*.5)
+	# A pair stopped at a junction can yield with a short manoeuvre.
+	c.routeYield=maxf(0,c.routeYield-dt)
+	if c.routeStuck>2.5+c.slot*.3 and target_v<1 and c.routeYield==0:
+		var direction: float=1.0 if want_reverse else -1.0
+		var clear:=true
+		for other: Dictionary in race.cars:
+			if other.id==c.id or other.finish!=null:
+				continue
+			var delta:=_position(other)-p
+			if delta.dot(f)*direction>=0 and delta.length()<=9:
+				clear=false
+				break
+		if clear and _valid(c,p+f*2*direction,c.heading):
+			c.routeYield=2.8
+			c.routeYieldReverse=not want_reverse
+			c.routeStuck=0.0
+	if c.routeYield>0:
+		if c.routeYieldReverse:
+			return {"steer":0,"brake":not c.reverse or speed<3.5,"gas":false,"botBrake":c.reverse and speed>4,"reverse":true}
+		return {"steer":0,"gas":c.reverse or speed<3.5,"brake":not c.reverse and speed>4,"botBrake":c.reverse and speed>.4,"reverse":false}
 	if c.routeStuck>1.25 and target_v>1:
+		c.routeAttempts+=1
+		if c.routeAttempts>=3:
+			var start:=_nearest_node(p)
+			if start>=0 and start!=goal:
+				_assign_route(c,start,goal)
+			c.routeAttempts=0.0
 		c.routeRecover=1.5
 		c.routeStuck=0.0
+	if speed>6:
+		c.routeAttempts=maxf(0,c.routeAttempts-dt*.15)
 	if c.routeRecover>0 and not want_reverse:
 		want_reverse=true
 		steer=clampf(error*1.5,-1,1)
@@ -560,6 +660,9 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	var r:=_right(c.heading)
 	var u:=v0.dot(f)
 	var w:=v0.dot(r)
+	var shoulder:=_shoulder_load(c,m,r)
+	var surface_grip:=1-.27*shoulder
+	c.roadShoulder=shoulder
 	if input.get("gas",false) and speed<.4:
 		c.reverse=false
 	if input.get("brake",false) and not input.get("gas",false) and speed<.4 and input.get("reverse",true):
@@ -569,10 +672,15 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	c.drift=input.get("drift",false) and speed>9 and not c.reverse and absf(steer)>.22 and c.stun<=0
 	c.boost=input.get("nitro",false) and speed>7 and not c.brake and not c.reverse and c.stun<=0 and c.charge>(0 if c.boost else 2)
 	c.charge=clampf(c.charge+dt*(-32.0 if c.boost else 18.0 if c.drift else 1.3),0,100)
-	c.turn=lerpf(c.turn,steer*(.25 if c.stun>0 else 1.0),1-exp(-dt*9))
-	var rack:=clampf(.62/(1+pow(speed/19,1.65)),.075,.62)
-	c.steerAngle=lerpf(c.steerAngle,clampf(c.turn+d.pull*(0.0 if c.reverse else .15),-1,1)*rack,1-exp(-dt*12))
+	# Rack and yaw-rate derive from the same tyre acceleration budget.
+	var response:=lerpf(9,5,clampf(speed/48,0,1))+(3 if absf(steer)<.015 else 0)
+	c.turn=lerpf(c.turn,steer*(.25 if c.stun>0 else 1.0),1-exp(-dt*response))
+	var grip_y: float=m.grip*d.grip*surface_grip*(.62 if c.drift else 1.0)
+	var lat_budget:=grip_y*.85
+	var rack:=minf(.62,atan(m.wheelbase*lat_budget/maxf(1,speed*speed)))
+	c.steerAngle=clampf(lerpf(c.steerAngle,clampf(c.turn+d.pull*(0.0 if c.reverse else .15),-1,1)*rack,1-exp(-dt*12)),-rack,rack)
 	var yaw: float=-u*tan(c.steerAngle)/m.wheelbase
+	var yaw_limit:=minf(1.6,lat_budget/maxf(1,speed))
 	var ax: float
 	if c.brake:
 		ax=-signf(u)*m.brake*d.grip
@@ -584,13 +692,13 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 		ax=-signf(u)*.22
 	if c.boost:
 		ax=maxf(ax,15*d.power)
-	var yaw_target:=clampf(yaw,-1.6,1.6)
-	var ay:=clampf(-u*yaw_target-w*(1.55 if c.drift else 5.8),-32,32)
-	var limit_x: float=m.longGrip*d.grip
-	var limit_y: float=m.grip*d.grip*(.62 if c.drift else 1.0)
+	var yaw_target:=clampf(yaw,-yaw_limit,yaw_limit)
+	var ay:=clampf(-u*yaw_target-w*(1.55 if c.drift else 6.5),-32,32)
+	var limit_x: float=m.longGrip*d.grip*surface_grip
+	var limit_y: float=grip_y
 	var scale:=1/maxf(1,Vector2(ax/limit_x,ay/limit_y).length())
 	ax*=scale
-	var rolling: float=.18+d.drag+m.drag*speed*speed
+	var rolling: float=.18+d.drag+m.drag*speed*speed+.85*shoulder
 	var vel:=v0+dt*(f*ax+r*ay*scale-(rolling*v0/speed if speed>.02 else Vector2.ZERO))
 	if c.brake and signf(u)*vel.dot(f)<0:
 		vel=vel.dot(r)*r
@@ -600,7 +708,7 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	var cap:=maxf(top,speed-10*dt)
 	if vel.length()>cap:
 		vel=vel.normalized()*cap
-	c.yawRate=lerpf(c.yawRate,yaw_target*scale,1-exp(-dt*(5.8 if c.drift else 11.5)))
+	c.yawRate=clampf(lerpf(c.yawRate,yaw_target*scale,1-exp(-dt*(5.8 if c.drift else 11.5))),-yaw_limit,yaw_limit)
 	if speed<.08:
 		c.yawRate=0.0
 	var h:=_angle(c.heading+c.yawRate*dt)

@@ -44,3 +44,21 @@ test('City showcase uses a real street and no legacy track position',()=>{
   assert.deepEqual(Array.from(pose.origin),[0,.043,0]);
   assert.equal(pose.wheelSpin,0);assert.equal(pose.cityMode,1);
 });
+
+
+test('Chase view stays behind and remains right-handed through cardinal turns, wrap and reverse',()=>{
+  let body;
+  const render=ctx.Renderer({upload:m=>({vehicle:!!m.wheels}),clear(){},draw(m,p){if(m?.vehicle)body=p;}});
+  const c=ctx.Sim.create([{id:'driver',color:ctx.Sim.colors[0]}]).cars[0];
+  Object.assign(c,{cityX:0,cityZ:0,heading:0,v:30,vx:12,wheelDistance:0});
+  const sequence=[0,Math.PI/2,Math.PI,-Math.PI+.01,-Math.PI/2,0,Math.PI];
+  for(const [i,h] of sequence.entries()){
+    c.heading=h;c.reverse=i%2===0;
+    render(16/9,i*.05,[c],c,c.color,i*.05,0,null,c.model,{from:1,to:0,passed:false});
+    const back=body.eye[0]*Math.sin(h)+body.eye[2]*Math.cos(h);
+    const right=body.view[0]*Math.cos(h)-body.view[2]*Math.sin(h);
+    assert.ok(back>.4,'camera must not cross in front of the nose');
+    assert.ok(right>.75,'view right must match vehicle right, including reversing');
+    assert.ok(body.eye.every(Number.isFinite));
+  }
+});
