@@ -17,7 +17,7 @@ const Scene = vm.runInThisContext('(function(makeWorld,makeCityWorld){\n' + src(
 const meshes = [];
 let lighting;
 let world;
-Scene(upload => (world = makeWorld(upload)), (network,upload) => (world = makeCityWorld(network,upload)))({ lightSize: 2048, lighting(depth, surface, projection){lighting={depth,surface,projection};}, upload(m) {
+Scene(upload => (world = makeWorld(upload)), (network,upload) => (world = makeCityWorld(network,upload)))({ lightSize: 4096, lighting(depth, surface, projection){lighting={depth,surface,projection};}, upload(m) {
   if(m.data.length%30||!m.data.every(Number.isFinite))throw Error('Invalid triangle stream');
   meshes.push({data:new Float32Array(m.data),carShadow:m.carShadow,flameId:m.flameId});
   return meshes.length - 1;

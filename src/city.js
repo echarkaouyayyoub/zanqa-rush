@@ -8,12 +8,17 @@ globalThis.City = (() => {
 
   function prepare(data) {
     const { nodes, edges } = data;
+    const adapted=typeof data.id==='string'&&data.id.startsWith('el-jadida-city-');
     const links = nodes.map(() => []), adjacency = nodes.map(() => []), grid = new Map();
     let west = Infinity, north = Infinity, east = -Infinity, south = -Infinity;
-    const roads = edges.filter(([i,j])=>i!==j&&Math.hypot(nodes[i][0]-nodes[j][0],nodes[i][1]-nodes[j][1])>.03).map(([i,j,half,kind],id) => {
+    const roads = edges.filter(([i,j])=>i!==j&&Math.hypot(nodes[i][0]-nodes[j][0],nodes[i][1]-nodes[j][1])>.03).map(([i,j,sourceHalf,kind],id) => {
+      // Keep OSM centre lines and tags intact. Model wider competition streets,
+      // with a small traversable, lower-grip verge beyond their asphalt.
+      const pavedHalf=adapted?Math.max(sourceHalf,[2.9,4.75,6.25][kind]??sourceHalf):sourceHalf;
+      const shoulder=adapted?([.4,.65,.75][kind]??0):0,half=pavedHalf+shoulder;
       const a = nodes[i], b = nodes[j], dx = b[0]-a[0], dz = b[1]-a[1];
       links[i].push(j); links[j].push(i);
-      const road = { id,i,j,a,b,half,kind,dx,dz,length2:dx*dx+dz*dz };
+      const road = { id,i,j,a,b,sourceHalf,pavedHalf,shoulder,half,kind,dx,dz,length2:dx*dx+dz*dz };
       adjacency[i].push(road);adjacency[j].push(road);
       const x0 = Math.min(a[0],b[0])-half, x1 = Math.max(a[0],b[0])+half;
       const z0 = Math.min(a[1],b[1])-half, z1 = Math.max(a[1],b[1])+half;
@@ -40,7 +45,7 @@ globalThis.City = (() => {
       components.push(queue);
     }
     components.sort((a,b) => b.length-a.length);
-    return { data, nodes, roads, links, adjacency, grid, routes:new Map(), points:components[0] ?? [], bounds:[west,north,east,south] };
+    return { data, adapted, nodes, roads, links, adjacency, grid, routes:new Map(), points:components[0] ?? [], bounds:[west,north,east,south] };
   }
 
   function roadsNear(network, x,z,radius) {
@@ -57,7 +62,7 @@ globalThis.City = (() => {
     for (const { a,dx,dz,length2,half } of network.grid.get(key(bucket(x),bucket(z))) ?? []) {
       const ox = x-a[0], oz = z-a[1];
       const t = clamp((ox*dx+oz*dz)/length2,0,1);
-      if ((ox-dx*t)**2+(oz-dz*t)**2 <= (half-.55)**2) return true;
+      if ((ox-dx*t)**2+(oz-dz*t)**2 <= half**2) return true;
     }
     return false;
   }
@@ -135,12 +140,12 @@ globalThis.City = (() => {
   // Capsule union defined by road axes and width. A moving vehicle has an
   // oriented rounded body, sampled along its length, not a single point.
   // Each support disk has to remain inside the union of the street capsules.
-  function support(net,x,z,radius){
+  function support(net,x,z,radius,paved=false){
     let best=-Infinity,nx=0,nz=0,road=null;
     for(const r of net.grid.get(key(bucket(x),bucket(z)))??[]){
       const t=clamp(((x-r.a[0])*r.dx+(z-r.a[1])*r.dz)/r.length2,0,1);
       const dx=x-r.a[0]-t*r.dx,dz=z-r.a[1]-t*r.dz,len=Math.hypot(dx,dz);
-      const gap=r.half-radius-len;if(gap>best){best=gap;nx=len>1e-8?dx/len:0;nz=len>1e-8?dz/len:0;road=r;}
+      const gap=(paved?r.pavedHalf:r.half)-radius-len;if(gap>best){best=gap;nx=len>1e-8?dx/len:0;nz=len>1e-8?dz/len:0;road=r;}
     }
     return {gap:best,nx,nz,road};
   }
@@ -154,6 +159,15 @@ globalThis.City = (() => {
     return worst;
   }
   const valid=(net,c,x,z,h)=>footprint(net,c,x,z,h).gap>=-.008;
+  function shoulderLoad(net,c,m,r) {
+    if(!net.adapted)return 0;
+    // Both wheel tracks contribute progressively, avoiding a sudden grip change
+    // when just one tyre crosses the asphalt/shoulder boundary.
+    const tread=m.width*.39;
+    const a=support(net,c.cityX+r[0]*tread,c.cityZ+r[1]*tread,0,true).gap;
+    const b=support(net,c.cityX-r[0]*tread,c.cityZ-r[1]*tread,0,true).gap;
+    return .5*(clamp(-a/.45,0,1)+clamp(-b/.45,0,1));
+  }
 
   function spawn(net,c,from,h,slot,allowBots){
     const f=forward(h),r=right(h),a=net.nodes[from];
@@ -183,7 +197,7 @@ globalThis.City = (() => {
     // Select usable intersections with sufficiently broad connected streets.
     // Keep the user's original deterministic fixture compatible.
     const choices=net.points.filter(p=>{
-      const a=net.nodes[p],r=net.adjacency[p].filter(q=>q.half>=3.5&&q.kind>=1);
+      const a=net.nodes[p],r=net.adjacency[p].filter(q=>q.sourceHalf>=3.5&&q.kind>=1);
       if(Math.hypot(...a)>=2500||r.length<2||!r.some(q=>q.length2>=360))return false;
       const dirs=r.map(q=>{const b=q.i===p?q.b:q.a,l=Math.sqrt(q.length2);return [(b[0]-a[0])/l,(b[1]-a[1])/l];});
       return dirs.some((u,i)=>dirs.some((v,j)=>i!==j&&dot(u,v)<-.77));
@@ -202,7 +216,7 @@ globalThis.City = (() => {
     let next=initial[1]??net.links[first][0];
     const h=heading(from,net.nodes[next]);
     for(const c of race.cars){
-      Object.assign(c,{s:0,x:0,cityX:from[0],cityZ:from[1],heading:h,reverse:false,worldVX:0,worldVZ:0,cityPassed:false,cityRoute:[],routeIndex:1,routeStuck:0,routeRecover:0,routePrev:-1,routeLastX:from[0],routeLastZ:from[1],cityRemaining:Infinity});
+      Object.assign(c,{s:0,x:0,cityX:from[0],cityZ:from[1],heading:h,reverse:false,worldVX:0,worldVZ:0,cityPassed:false,cityRoute:[],routeIndex:1,routeStuck:0,routeRecover:0,routePrev:-1,routeLane:0,routePass:0,routeAttempts:0,routeYield:0,roadShoulder:0,routeLastX:from[0],routeLastZ:from[1],cityRemaining:Infinity});
       spawn(net,c,first,h,c.slot,bots>0);
       if(c.bot)assignRoute(net,race,c,first,second);
       c.cityRemaining=remaining(net,race,c);
@@ -246,7 +260,7 @@ globalThis.City = (() => {
   function assignRoute(net,race,c,start,end,avoid=-1){
     let ids=nodePath(net,start,end,c.slot||1,avoid);
     if(ids.length<2)ids=nodePath(net,start,end,c.slot||1);
-    c.cityRoute=makePath(net,ids);c.routeIndex=1;c.routeStuck=0;c.routeRecover=0;
+    c.cityRoute=makePath(net,ids);c.routeIndex=1;c.routeStuck=0;c.routeRecover=0;c.routeLane=0;c.routePass=0;c.routeAttempts=0;c.routeYield=0;
     c.routePrev=ids.at(-2)??-1;
   }
   function nearestNode(net,c){
@@ -267,12 +281,53 @@ globalThis.City = (() => {
       if(dist(p,b)<=reach||t>1&&dist(p,b)<12)i++;else break;
     }
     c.routeIndex=i;
-    const aim=path[i],look=clamp(speed*.55+2.4,3.5,16);
-    let walked=dist(p,aim),tgt=aim;
+    const aim=path[i],look=clamp(speed*.55+2.4,3.5,16),prev=path[i-1];
+    const edge=[aim[0]-prev[0],aim[1]-prev[1]],t=clamp(dot([p[0]-prev[0],p[1]-prev[1]],edge)/Math.max(.0001,dot(edge,edge)),0,1);
+    const foot=[mix(prev[0],aim[0],t),mix(prev[1],aim[1],t)];
+    let walked=dist(foot,aim),tgt=walked>look?[mix(foot[0],aim[0],look/walked),mix(foot[1],aim[1],look/walked)]:aim;
     for(let j=i+1;j<path.length&&walked<look;j++){
       const l=dist(path[j-1],path[j]);
       if(walked+l>=look){const t=(look-walked)/Math.max(l,.01);tgt=[mix(path[j-1][0],path[j][0],t),mix(path[j-1][1],path[j][1],t)];break;}
       walked+=l;tgt=path[j];
+    }
+    // Keep the racing-line target independent of road borders. A bot may
+    // offset its look-ahead to pass, but only on a clear, sufficiently straight
+    // corridor where its whole footprint fits. Never force the player to a lane.
+    const lineA=path[i-1],lineB=path[i],lineH=heading(lineA,lineB),lineR=right(lineH);
+    const sideOf=q=>dot([q[0]-lineA[0],q[1]-lineA[1]],lineR);
+    const f=forward(c.heading),rr=right(c.heading);
+    let leader=null,leaderAhead=Infinity;
+    for(const other of race.cars) {
+      if(other===c||other.finish!==null)continue;
+      const d=[other.cityX-p[0],other.cityZ-p[1]],ahead=dot(d,f),side=dot(d,rr);
+      if(ahead>4.5&&ahead<28&&Math.abs(side)<1.95&&Math.abs(angle(other.heading-c.heading))<.38&&
+         other.v<Math.max(speed+1,21)&&ahead<leaderAhead) {leader=other;leaderAhead=ahead;}
+    }
+    const corridor=(lane)=>{
+      const offset=[lineR[0]*lane,lineR[1]*lane],sideDelta=lane-sideOf(p);
+      const start=[p[0]+lineR[0]*sideDelta,p[1]+lineR[1]*sideDelta],end=[tgt[0]+offset[0],tgt[1]+offset[1]];
+      if(!valid(net,c,start[0],start[1],lineH)||!valid(net,c,end[0],end[1],lineH)||
+         !valid(net,c,mix(start[0],end[0],.5),mix(start[1],end[1],.5),lineH))return false;
+      for(const o of race.cars){
+        if(o===c||o.finish!==null)continue;
+        const rel=[o.cityX-p[0],o.cityZ-p[1]],a=dot(rel,f);
+        if(a>-8&&a<Math.max(26,leaderAhead===Infinity?0:leaderAhead+7)&&Math.abs(sideOf(carPos(o))-lane)<(profile(c).width+profile(o).width)*.5+.18)return false;
+      }
+      return true;
+    };
+    c.routePass=Math.max(0,(c.routePass||0)-dt);
+    let lane=c.routeLane||0;
+    const straight=Math.abs(angle(lineH-c.heading))<.55&&Math.abs(angle(lineH-heading(lineA,tgt)))<.38&&!c.reverse&&!c.routeRecover&&(i<path.length-1||dist(p,aim)>35);
+    if(straight&&leader&&c.routePass===0){
+      const first=sideOf(carPos(leader))>=0?-2.05:2.05;
+      for(const candidate of [first,-first])if(corridor(candidate)){lane=candidate;c.routePass=2.8;break;}
+    }
+    if(!straight||lane!==0&&!corridor(lane)){lane=0;c.routePass=0;}
+    else if(lane!==0&&c.routePass===0 && !leader && corridor(0))lane=0;
+    c.routeLane=lane;
+    if(straight){
+      const damp=clamp(dot([c.worldVX,c.worldVZ],lineR)*.55,-.9,.9),aimLane=lane-damp;
+      tgt=[tgt[0]+lineR[0]*aimLane,tgt[1]+lineR[1]*aimLane];
     }
     const wanted=heading(p,tgt),error=angle(wanted-c.heading);
     // Pursuit drives gently at tight turns. The braking envelope looks at
@@ -293,15 +348,41 @@ globalThis.City = (() => {
     if(reverseAim){const backError=angle(error+Math.PI);steer=clamp(backError*1.55,-1,1);targetV=5.2;}
     if(Math.abs(error)>1&&!reverseAim)targetV=Math.min(targetV,4.2);
     // Cars ahead have a braking distance. Cross traffic is handled by contact.
-    const f=forward(c.heading),rr=right(c.heading);
     for(const other of race.cars){
       if(other===c||other.finish!==null)continue;
-      const delta=[other.cityX-p[0],other.cityZ-p[1]],ahead=dot(delta,f),side=dot(delta,rr);
+      // In reverse, the obstacle envelope must look behind the chassis.
+      // Otherwise two bots turning at the same junction can block forever.
+      const direction=wantReverse?-1:1;
+      const delta=[other.cityX-p[0],other.cityZ-p[1]],ahead=dot(delta,f)*direction,side=dot(delta,rr);
       if(ahead>0&&ahead<26&&Math.abs(side)<1.9&&Math.abs(angle(c.heading-other.heading))<1.3)
         targetV=Math.min(targetV,Math.max(0,other.v+(ahead-5-speed*.30)*.85));
     }
     c.routeStuck=speed<.6?c.routeStuck+dt:Math.max(0,c.routeStuck-dt*.5);
-    if(c.routeStuck>1.25&&targetV>1){c.routeRecover=1.5;c.routeStuck=0;}
+    // A stopped pair may need to give way rather than indefinitely braking.
+    // One rival takes a short, slow retreat; others retain regular avoidance.
+    c.routeYield=Math.max(0,(c.routeYield||0)-dt);
+    if(c.routeStuck>2.5+c.slot*.3&&targetV<1&&!c.routeYield){
+      const direction=wantReverse?1:-1;
+      const clear=race.cars.every(o=>o===c||o.finish!==null||dot([o.cityX-p[0],o.cityZ-p[1]],f)*direction<0||dist(p,carPos(o))>9);
+      if(clear&&valid(net,c,p[0]+f[0]*2*direction,p[1]+f[1]*2*direction,c.heading)){
+        c.routeYield=2.8;c.routeYieldReverse=!wantReverse;c.routeStuck=0;
+      }
+    }
+    if(c.routeYield>0){
+      const reverse=c.routeYieldReverse;
+      if(reverse)return {steer:0,brake:!c.reverse||speed<3.5,gas:false,botBrake:c.reverse&&speed>4,reverse:true};
+      return {steer:0,gas:c.reverse||speed<3.5,brake:!c.reverse&&speed>4,botBrake:c.reverse&&speed>.4,reverse:false};
+    }
+    if(c.routeStuck>1.25&&targetV>1){
+      c.routeAttempts=(c.routeAttempts||0)+1;
+      if(c.routeAttempts>=3){
+        const start=nearestNode(net,c);
+        if(start>=0&&start!==goal)assignRoute(net,race,c,start,goal);
+        c.routeAttempts=0;
+      }
+      c.routeRecover=1.5;c.routeStuck=0;
+    }
+    if(speed>6)c.routeAttempts=Math.max(0,(c.routeAttempts||0)-dt*.15);
     if(c.routeRecover>0&&!wantReverse){wantReverse=true;steer=clamp(error*1.5,-1,1);targetV=3.0;}
     // Explicit gear-neutral controls preserve manual brake/reverse semantics.
     if(wantReverse)return {steer,brake:c.reverse?speed<targetV:true,gas:false,botBrake:c.reverse&&speed>targetV+.6,reverse:true};
@@ -342,6 +423,8 @@ globalThis.City = (() => {
     const m=profile(c),d=condition(c),steer=clamp(Number(input.steer)||0,-1,1),v0=[c.worldVX,c.worldVZ],old=[c.cityX,c.cityZ,c.heading],speed=Math.hypot(...v0);
     c.wall=Math.max(0,c.wall-dt);c.stun=Math.max(0,c.stun-dt);c.yawKick*=Math.exp(-4*dt);c.spark=Math.max(0,c.spark-dt);
     const f=forward(c.heading),r=right(c.heading),u=dot(v0,f),w=dot(v0,r);
+    const shoulder=shoulderLoad(net,c,m,r),surfaceGrip=1-.27*shoulder;
+    c.roadShoulder=shoulder;
     // Only engage reverse when nearly stopped. Accelerating while reversing
     // brakes the vehicle first, then shifts gear; no instant velocity flip.
     if(input.gas&&speed<.4)c.reverse=false;
@@ -351,25 +434,31 @@ globalThis.City = (() => {
     c.drift=!!input.drift&&speed>9&&!c.reverse&&Math.abs(steer)>.22&&!c.stun;
     c.boost=!!input.nitro&&speed>7&&!c.brake&&!c.reverse&&!c.stun&&c.charge>(c.boost?0:2);
     c.charge=clamp(c.charge+dt*(c.boost?-32:c.drift?18:1.3),0,100);
-    c.turn=mix(c.turn,steer*(c.stun?.25:1),1-Math.exp(-dt*9));
-    // Ackermann bicycle: speed-dependent rack limit, lateral load and finite
-    // response. Positive steer points right; heading increases towards left.
-    const rack=clamp(.62/(1+(speed/19)**1.65),.075,.62);
-    c.steerAngle=mix(c.steerAngle,clamp(c.turn+d.pull*(c.reverse?.0:.15),-1,1)*rack,1-Math.exp(-dt*12));
+    // Steering wheel response softens with speed, but returns promptly to
+    // centre. The bicycle rack obeys a physical lateral-acceleration budget:
+    // a_y = v² tan(delta)/L. A previous minimum rack angle violated this at
+    // speed and rotated the chassis much faster than tyre forces could turn.
+    const response=mix(9,5,clamp(speed/48,0,1))+(Math.abs(steer)<.015?3:0);
+    c.turn=mix(c.turn,steer*(c.stun?.25:1),1-Math.exp(-dt*response));
+    const gripY=m.grip*d.grip*surfaceGrip*(c.drift?.62:1);
+    const latBudget=gripY*.85;
+    const rack=Math.min(.62,Math.atan(m.wheelbase*latBudget/Math.max(1,speed*speed)));
+    c.steerAngle=clamp(mix(c.steerAngle,clamp(c.turn+d.pull*(c.reverse?0:.15),-1,1)*rack,1-Math.exp(-dt*12)),-rack,rack);
     const yaw=-u*Math.tan(c.steerAngle)/m.wheelbase;
+    const yawLimit=Math.min(1.6,latBudget/Math.max(1,speed));
     let ax=c.brake?-Math.sign(u)*m.brake*d.grip:c.gas?(c.reverse?-3.4:m.accel-m.accelFalloff*speed/m.top)*d.power:c.boost?16*d.power:-Math.sign(u)*.22;
     if(c.boost)ax=Math.max(ax,15*d.power);
-    const yawTarget=clamp(yaw,-1.6,1.6);
-    const ay=clamp(-u*yawTarget-w*(c.drift?1.55:5.8),-32,32),limx=m.longGrip*d.grip,limy=m.grip*d.grip*(c.drift?.62:1);
+    const yawTarget=clamp(yaw,-yawLimit,yawLimit);
+    const ay=clamp(-u*yawTarget-w*(c.drift?1.55:6.5),-32,32),limx=m.longGrip*d.grip*surfaceGrip,limy=gripY;
     const scale=1/Math.max(1,Math.hypot(ax/limx,ay/limy));ax*=scale;
-    const rolling=.18+d.drag+m.drag*speed*speed;
+    const rolling=.18+d.drag+m.drag*speed*speed+.85*shoulder;
     let vx=v0[0]+dt*(f[0]*ax+r[0]*ay*scale-(speed>.02?rolling*v0[0]/speed:0));
     let vz=v0[1]+dt*(f[1]*ax+r[1]*ay*scale-(speed>.02?rolling*v0[1]/speed:0));
     if(c.brake&&Math.sign(u)*dot([vx,vz],f)<0){const lateral=dot([vx,vz],r);vx=lateral*r[0];vz=lateral*r[1];}
     if(!c.gas&&!c.boost&&Math.hypot(vx,vz)<.095){vx=vz=0;}
     const top=(c.reverse?8.0:c.boost?m.boostTop:m.top)*(1-.21*d.front),newSpeed=Math.hypot(vx,vz),cap=Math.max(top,speed-10*dt);
     if(newSpeed>cap){vx*=cap/newSpeed;vz*=cap/newSpeed;}
-    c.yawRate=mix(c.yawRate,yawTarget*scale,1-Math.exp(-dt*(c.drift?5.8:11.5)));
+    c.yawRate=clamp(mix(c.yawRate,yawTarget*scale,1-Math.exp(-dt*(c.drift?5.8:11.5))),-yawLimit,yawLimit);
     if(speed<.08)c.yawRate=0;
     let h=angle(c.heading+c.yawRate*dt),x=old[0]+vx*dt,z=old[1]+vz*dt;
     let contact=footprint(net,c,x,z,h);

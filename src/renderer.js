@@ -108,7 +108,12 @@ function gpu(canvas) {
     }
     program=undefined;
   }
-  return {upload,uploadCity,draw,lighting,lightSize:2048,clear(){
+  // Desktop shadows use 16 MiB R8; low-memory/touch devices retain the
+  // original 4 MiB atlas. Respect the actual GL texture-size limit.
+  const mobile=globalThis.matchMedia?.('(pointer: coarse)')?.matches===true;
+  const constrained=(globalThis.navigator?.deviceMemory??8)<4;
+  const lightSize=Math.min(mobile||constrained?2048:4096,gl.getParameter(gl.MAX_TEXTURE_SIZE)||2048);
+  return {upload,uploadCity,draw,lighting,lightSize,clear(){
     trimCity();
     gl.viewport(0,0,canvas.width,canvas.height);
     gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
@@ -205,11 +210,14 @@ function Renderer(driver) {
     } else if(cityMode&&Number.isFinite(player.cityX)){
       progress=0;
       const p=point(player),speed=player.v||0;
-      const drift=player.reverse?0:Sim.clamp(Math.atan2(player.vx||0,Math.max(3,speed)),-.54,.54);
-      const angle=p.yaw-drift*.35,desiredFov=57+Math.min(speed,66)*.14;
-      const desiredDistance=7.55+speed*.014,elapsed=chase?raceTime-chase.time:0;
+      // Follow the chassis, not the potentially reversed velocity. Limit lag
+      // relative to the current heading so a sharp turn cannot put the view
+      // in front of the vehicle (including across the ±π wrap).
+      const drift=player.reverse?0:Sim.clamp(Math.atan2(player.vx||0,Math.max(3,speed)),-.42,.42);
+      const angle=p.yaw-drift*.22,desiredFov=59+Math.min(speed,66)*.14;
+      const desiredDistance=7.4+speed*.023,elapsed=chase?raceTime-chase.time:0;
       if(!chase||chase.id!==player.id||elapsed<0||elapsed>.5||Math.hypot(p.x-chase.x,p.z-chase.z)>36){
-        chase={id:player.id,angle,fov:desiredFov,distance:desiredDistance,time:raceTime,x:p.x,z:p.z};
+        chase={id:player.id,angle,fov:desiredFov,distance:desiredDistance,arm:desiredDistance,time:raceTime,x:p.x,z:p.z};
         wheelPhases.clear();
       }else{
         chase.angle+= (Sim.wrap(angle-chase.angle+Math.PI,2*Math.PI)-Math.PI)*(1-Math.exp(-elapsed*7.8));
@@ -217,16 +225,32 @@ function Renderer(driver) {
         chase.distance=Sim.mix(chase.distance,desiredDistance,1-Math.exp(-elapsed*4.5));
         Object.assign(chase,{time:raceTime,x:p.x,z:p.z});
       }
+      chase.angle=p.yaw+Sim.clamp(Sim.wrap(chase.angle-p.yaw+Math.PI,2*Math.PI)-Math.PI,-.42,.42);
+      // A spring-arm-like continuous road sweep. Endpoint-only tests allowed
+      // the camera to jump across a facade into another nearby street.
+      const sweep=a=>{
+        const bx=Math.sin(a),bz=Math.cos(a);
+        let safe=0;
+        for(let d=.35;d<=chase.distance+.001;d+=.35){
+          if(!City.onRoad(network,p.x+bx*d,p.z+bz*d))return safe;
+          safe=d;
+        }
+        return City.onRoad(network,p.x+bx*chase.distance,p.z+bz*chase.distance)?chase.distance:safe;
+      };
+      let safe=sweep(chase.angle);
+      if(safe<3.2){
+        const behind=sweep(p.yaw);
+        if(behind>safe){chase.angle=p.yaw;safe=behind;}
+      }
+      chase.arm=Math.min(safe,(chase.arm??chase.distance)+Math.max(0,elapsed)*8);
       const bx=Math.sin(chase.angle),bz=Math.cos(chase.angle);
-      let distance=chase.distance;
-      // Prevent the camera passing through facades in alleys and at junctions.
-      while(distance>2.8&&!City.onRoad(network,p.x+bx*distance,p.z+bz*distance))distance-=.45;
+      const distance=Math.max(.7,chase.arm);
       const hit=player.impact,age=hit?raceTime-hit.at:-1;
       const kick=age<0?0:Sim.clamp(shake,0,1)*hit.power*Math.max(0,1-age/(.16+.18*hit.power))**2;
-      const rise=(chase.distance-distance)*.38;
+      const rise=Math.min(2.25,(chase.distance-distance)*.38);
       eye=[p.x+bx*distance+Math.cos(chase.angle)*kick*.18*Math.cos(55*age),p.y+2.82+rise+.12*kick*Math.cos(72*age),p.z+bz*distance-Math.sin(chase.angle)*kick*.18*Math.cos(55*age)];
       const look=8.4+Math.min(speed,65)*.065;
-      target=[p.x-Math.sin(chase.angle)*look,p.y+1.05,p.z-Math.cos(chase.angle)*look];
+      target=[p.x+p.fx*look,p.y+1.05,p.z+p.fz*look];
       fov=chase.fov*Math.PI/180*(aspect<1?1.15:1);
     } else {
       progress=player.s;
@@ -276,7 +300,16 @@ function Renderer(driver) {
         const [x,z,a,b]=g.bounds.length===6?[g.bounds[0],g.bounds[2],g.bounds[3],g.bounds[5]]:g.bounds,dx=Math.max(x-eye[0],0,eye[0]-a),dz=Math.max(z-eye[2],0,eye[2]-b);
         const centerX=(x+a)*.5-eye[0],centerZ=(z+b)*.5-eye[2],radius=Math.hypot(a-x,b-z)*.5;
         const range=cityMode?(g.detail?175:430):350;
-        return dx*dx+dz*dz<range*range && centerX*front[0]+centerZ*front[2]>=-radius-16;
+        const ahead=centerX*front[0]+centerZ*front[2];
+        if(dx*dx+dz*dz>=range*range||ahead<-radius-16)return false;
+        if(cityMode&&!showcase){
+          // Conservative horizontal frustum: avoid uploading whole parallel
+          // blocks outside the view. Bounding radius and margin prevent pop-in.
+          const depth=ahead/(Math.hypot(front[0],front[2])||1);
+          const side=Math.abs(centerX*right[0]+centerZ*right[2]);
+          if(side-radius>Math.max(0,depth+radius)*Math.tan(fov*.5)*aspect+18)return false;
+        }
+        return true;
       }
       const delta=Sim.wrap(g.s-progress+Sim.length/2,Sim.length)-Sim.length/2;
       return delta>-290&&delta<350;

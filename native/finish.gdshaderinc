@@ -88,16 +88,22 @@ vec3 vehicleCabin(vec3 pos,vec3 eyeDir,float pixel,float tunnel){
 		p=pos.xy-eyeDir.xy*t;
 		p=vec2(abs(p.x)-.32,p.y-1.06);
 	}
-	float seat=max(abs(p.x)-.092+.25*min(p.y,0.),p.y-.062);
-	float shadow=1.-smoothstep(-.01,.013+pixel,seat);
-	float shelf=smoothstep(.805,.96,pos.y);
-	vec3 cabin=mix(vec3(.003,.006,.011),vec3(.022,.043,.051),shelf);
-	cabin*=1.-.85*shadow;
-	if(!side && pos.z>.72){
-		float wire=1.-smoothstep(.002,.006+pixel,abs(fract(pos.z*12.)-.5)/12.);
-		cabin+=vec3(.026,.014,.007)*wire*(1.-smoothstep(.006,.025,pixel));
-	}
-	return cabin*(1.-.78*tunnel);
+  // Smooth opaque transmission proxy: separate bucket seats, headrests,
+  // parcel shelf and an understated rear demister, with eye parallax.
+  float seat=max(abs(p.x)-.116+.22*min(p.y,0.),p.y-.025);
+  float back=1.-smoothstep(-.012,.016+pixel,seat);
+  vec2 q=abs(p-vec2(0.,.096))-vec2(.071,.043);
+  float head=1.-smoothstep(.006,.029+pixel,length(max(q,vec2(0.))));
+  float shelf=smoothstep(.78,.98,pos.y);
+  vec3 cabin=mix(vec3(.005,.008,.013),vec3(.023,.034,.043),shelf);
+  cabin=mix(cabin,vec3(.018,.022,.029),max(back,head)*.82);
+  float edge=1.-smoothstep(.023,.044+pixel,abs(abs(p.x)-.09));
+  cabin+=vec3(.009,.012,.013)*edge*back*smoothstep(-.28,-.1,p.y);
+  if(!side && pos.z>.72){
+    float wire=1.-smoothstep(.001,.003+pixel,abs(fract(pos.z*10.)-.5)/10.);
+    cabin+=vec3(.017,.008,.004)*wire*(1.-smoothstep(.004,.014,pixel));
+  }
+  return cabin*(1.-.78*tunnel);
 }
 
 vec3 vehicleColor(float kind,vec3 pos,vec3 world,vec3 tint,vec3 n,vec3 v,
@@ -137,20 +143,30 @@ vec3 vehicleColor(float kind,vec3 pos,vec3 world,vec3 tint,vec3 n,vec3 v,
 	}
 	vec2 lane=road+vec2(-pos.z,pos.x);
 	vec3 env=vehicleReflection(r,ray,world,lane,height,tunnel,facing,blur);
-	// A narrow solar reflection rides over a broader specular lobe from the base.
-	float spread=.00066+blur*blur;
-	float peak=spread/(spread+1.-facing);
-	float halo=.038/(1.038-facing);
-	vec3 solar=vec3(1.,.84,.63)*lit*(peak*peak*.0041/spread+.21*halo*halo);
+  // Trowbridge-Reitz (GGX) microfacet lobe, Schlick-Smith visibility.
+  // A wider roughness on stamped metal/plastic and a second clearcoat
+  // dielectric on the body. Derivative floor avoids specular aliasing.
+  float rough=kind==14.||kind==20.?.23:kind==16.?.44:kind==17.?.14:kind==18.||kind==19.?.19:.18;
+  rough=clamp(rough+min(.17,length(fwidth(n))*.20),.12,.65);
+  vec3 halfDir=(v+lightDir)/max(.001,length(v+lightDir));
+  float nv=max(.035,dot(n,v)),nl=max(0.,dot(n,lightDir)),nh=max(0.,dot(n,halfDir));
+  float alpha=rough*rough,alpha2=alpha*alpha,k=(rough+1.)*(rough+1.)*.125;
+  float denominator=nh*nh*(alpha2-1.)+1.;
+  float distribution=alpha2/max(.00001,3.14159265*denominator*denominator);
+  float visibility=(nv/(nv*(1.-k)+k))*(nl/(nl*(1.-k)+k));
+  float lobe=min(3.2,distribution*visibility*nl/(4.*nv*max(nl,.025)))*lit;
+  vec3 solar=vec3(1.,.88,.72)*lobe;
 	vec3 base=tint*tint;
 	vec3 result;
 	if(kind==17.){
 		vec3 interior=vehicleCabin(pos,v*carRotation,pixel,tunnel);
-		vec3 glass=env*vec3(.61,.89,.99)*(.064+.79*fresnel);
-		result=interior*(1.-fresnel)+glass+solar;
+		float glassF=.045+.86*fresnel;
+    vec3 glass=env*vec3(.76,.92,1.)*glassF;
+    result=interior*(1.-glassF)*mix(vec3(1.),tint,.27)+glass+solar*(.045+.72*fresnel);
 	}else if(kind==14. || kind==20.){
 		float reflectivity=.12+.88*base.g;
-		result=base*illumination*.39+(env+solar*3.)*(.024+base*.79+.33*fresnel);
+		vec3 metallic=base*.76+vec3(.06);
+    result=base*illumination*.27+env*(metallic+.26*fresnel)+solar*metallic;
 		if(kind==14.){
 			float barrel=smoothstep(.016,.07,depth);
 			float rotor=smoothstep(.09,.095,radius)*(1.-smoothstep(.197,.205,radius))*barrel;
@@ -163,19 +179,23 @@ vec3 vehicleColor(float kind,vec3 pos,vec3 world,vec3 tint,vec3 n,vec3 v,
 		vec2 uv=vec2(pos.x+.69*pos.z,pos.y+.72*pos.z-.47*pos.x);
 		float weave=sin(535.*uv.x)*sin(535.*uv.y)*(1.-smoothstep(.002,.008,pixel));
 		float gloss=smoothstep(.035,.11,tint.g);
-		result=base*illumination*(.76+.22*weave)+(env*(.012+.23*fresnel)+solar*.31)*gloss;
+		result=base*illumination*(.76+.22*weave)+(env*(.012+.23*fresnel)+solar*.07)*gloss;
 	}else if(kind==18. || kind==19.){
 		float lens=1.-.21*grazing;
-		float diode=smoothstep(.36,.49,abs(fract(pos.x*31.)-.5))*(1.-smoothstep(.004,.019,pixel));
-		result=base*lens*(1.22-.38*diode)+env*(.019+.1*fresnel)+solar*.38;
-		if(kind==18.) result+=vec3(.064,.002,.001)*base.r;
+		float cells=smoothstep(.35,.49,max(abs(fract(pos.x*38.)-.5),.82*abs(fract(pos.y*21.)-.5)))*(1.-smoothstep(.003,.016,pixel));
+    result=base*lens*(1.29-.37*cells)+env*(.027+.20*fresnel)+solar*.10;
+    if(kind==18.) result+=vec3(.085,.003,.002)*base.r;
 		ao=1.;
 	}else{
-		vec3 flakes=base*(.105+.093*upward);
-		vec3 coat=(.026+.67*fresnel)+flakes;
-    if(cityMode>.5)coat+=(.019+.08*fresnel)*vec3(1.0,1.025,1.04);
-		result=base*illumination*(1.-.55*fresnel)+env*coat+solar*(.87+.32*base);
-		if(kind==15.) result*=.69;
+		// A physically motivated approximation of a painted metal base under
+    // a dielectric clear coat. Sparkle fades as soon as flakes become subpixel.
+    float sparkle=(grain_at(floor(vec2(pos.x+.65*pos.z,pos.y+.28*pos.z)*420.))-.5)*(1.-smoothstep(.001,.006,pixel));
+    vec3 flakes=base*(.12+.055*upward+.05*sparkle);
+    float clearcoat=.045+.62*fresnel;
+    vec3 coat=vec3(clearcoat)+flakes;
+    if(cityMode>.5)coat+=vec3(.016+.06*fresnel);
+    result=base*illumination*(1.-.67*fresnel)+env*coat+solar*(.075+flakes*.32+fresnel*.55);
+    if(kind==15.) result*=.69;
 	}
 	// Gentle highlight roll-off above middle white, preserving saturated paint.
 	result*=ao;

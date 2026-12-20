@@ -32,6 +32,7 @@ func _run() -> void:
 		var model_index := int(scene._model_paints[id][sim.colors[0]])
 		stock.append(scene._models[model_index])
 		_check(body.mesh == stock[i],"Selected body mismatch: "+id)
+		_check(body.mesh.surface_get_array_len(0) <= 9000*3,"Stock triangle budget exceeded: "+id)
 		var spec: Dictionary = scene._specs[id]
 		var mat: ShaderMaterial = body.material_override
 		var front: Vector3 = mat.get_shader_parameter("zr_front_wheel")

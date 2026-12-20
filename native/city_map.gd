@@ -1,6 +1,6 @@
 extends Control
-## A north-up navigator over the original street geometry. Redraw roads only
-## when the viewport changes or when the driver's local position moves by >3m.
+## Heading-up local navigator over the original street geometry; overview
+## remains true north-up. Rebuild roads only when the cached pose changes.
 
 const SEA := Color("102d40")
 const LAND := Color("172837")
@@ -17,6 +17,7 @@ var rivals: Array = []
 var overview := false
 var _center := Vector2.ZERO
 var _scale := 1.0
+var _rotation := 0.0
 var _size_before := Vector2.ZERO
 var _overview_before := false
 var _roads_layer := Node2D.new()
@@ -44,12 +45,13 @@ func update_map(car: Dictionary, city: Dictionary, cars: Array = []) -> void:
 func refresh_camera(force := false) -> void:
 	if network == null or size.x < 20.0 or size.y < 20.0 or not is_node_ready():
 		return
-	if not force and _overview_before == overview and _size_before == size and (overview or player.distance_squared_to(_center) < 9.0):
+	if not force and _overview_before == overview and _size_before == size and (overview or (player.distance_squared_to(_center) < 4.0 and absf(wrapf(heading-_rotation,-PI,PI))<0.025)):
 		return
 	_overview_before = overview
 	_size_before = size
 	var bounds: Rect2 = network.bounds
 	_center = bounds.get_center() if overview else player
+	_rotation = 0.0 if overview else heading
 	_scale = minf((size.x-30.0)/maxf(1.0,bounds.size.x),(size.y-30.0)/maxf(1.0,bounds.size.y)) if overview else minf(size.x,size.y)/410.0
 	var ids: Variant = range(network.roads.size()) if overview else network.roads_near(_center,maxf(size.x,size.y)/_scale*0.65)
 	_lines = [PackedVector2Array(),PackedVector2Array(),PackedVector2Array()]
@@ -62,7 +64,7 @@ func refresh_camera(force := false) -> void:
 
 
 func _on_map(p: Vector2) -> Vector2:
-	return size*0.5+(p-_center)*_scale
+	return size*0.5+(p-_center).rotated(_rotation)*_scale
 
 
 func _draw_roads() -> void:
@@ -84,7 +86,8 @@ func _draw_roads() -> void:
 			_roads_layer.draw_polyline(line,Color("578c9f"),1.6,true)
 	for i in _lines.size():
 		if not _lines[i].is_empty():
-			_roads_layer.draw_multiline(_lines[i],ROAD_COLORS[i],(0.7 if overview else 1.25)+float(i)*0.52,not overview)
+			var road_width: float = (0.7+float(i)*0.52) if overview else float([6.6,10.8,14.0][i])*_scale
+			_roads_layer.draw_multiline(_lines[i],ROAD_COLORS[i],road_width,not overview)
 
 
 func _draw() -> void:
@@ -109,10 +112,11 @@ func _draw() -> void:
 				continue
 			# Intersect the bearing ray with the map edge rather than clamping
 			# x and y independently. The marker still points toward the goal.
-			var d := pos-size*0.5
-			var extent := interior.size*0.5
-			var factor := minf(extent.x/maxf(absf(d.x),0.001),extent.y/maxf(absf(d.y),0.001))
-			pos = size*0.5 + d*factor
+			var here := _on_map(player)
+			var d := pos-here
+			var tx := (interior.end.x-here.x)/d.x if d.x>0.0001 else ((interior.position.x-here.x)/d.x if d.x<-.0001 else INF)
+			var ty := (interior.end.y-here.y)/d.y if d.y>0.0001 else ((interior.position.y-here.y)/d.y if d.y<-.0001 else INF)
+			pos = here+d*clampf(minf(tx,ty),0.0,1.0)
 			var n := d.normalized()
 			draw_line(pos-n*19.0,pos-n*5.0,MARKERS[i],2.0,true)
 		draw_circle(pos,12.0 if current else 8.5,Color("071620"),true,-1,true)
@@ -128,7 +132,7 @@ func _draw() -> void:
 	# Forward in the world is (-sin(yaw), -cos(yaw)).
 	draw_circle(here,11.0,Color("071620bd"),true,-1,true)
 	for p in [Vector2(0,-10),Vector2(5.6,6.6),Vector2(0,3.9),Vector2(-5.6,6.6)]:
-		arrow.append(here+p.rotated(-heading))
+		arrow.append(here+p.rotated(_rotation-heading))
 	draw_colored_polygon(arrow,Color.WHITE)
 	var scale_m := 1000.0 if overview else 100.0
 	var scale_width := scale_m*_scale
@@ -137,5 +141,11 @@ func _draw() -> void:
 	draw_line(origin+Vector2(0,-3),origin+Vector2(0,3),Color("aec5d5"),1.5,true)
 	draw_line(origin+Vector2(scale_width,-3),origin+Vector2(scale_width,3),Color("aec5d5"),1.5,true)
 	draw_string(font,origin+Vector2(0,-7),"1 km" if overview else "100 m",HORIZONTAL_ALIGNMENT_LEFT,-1,11,Color("aec5d5"))
-	draw_string(font,Vector2(size.x-23,size.y-10),"N ↑",HORIZONTAL_ALIGNMENT_RIGHT,-1,11,Color("aec5d5"))
+	var compass := Vector2(size.x-17,17)
+	draw_circle(compass,13.0,Color("071620c8"),true,-1,true)
+	var north := Vector2(0,-9).rotated(_rotation)
+	draw_line(compass,compass+north,Color("e2eff5"),2.0,true)
+	draw_line(compass+north,compass+Vector2(-3,-4).rotated(_rotation),Color("e2eff5"),1.5,true)
+	draw_line(compass+north,compass+Vector2(3,-4).rotated(_rotation),Color("e2eff5"),1.5,true)
+	draw_string(font,compass+Vector2(-3,9),"N",HORIZONTAL_ALIGNMENT_LEFT,-1,9,Color("aec5d5"))
 	draw_rect(Rect2(Vector2.ZERO,size),Color("819aa86a"),false,1.0)

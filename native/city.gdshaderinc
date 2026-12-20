@@ -34,24 +34,29 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
   float overhead=abs(fract((s-772.02)/8.96+.5)-.5);
   float lamp=1.0-smoothstep(.13,.53,overhead);
   float grazing=pow(max(0.0,1.0-dot(v,n)),4.0);
-  // Intersection meshes have independent local UVs. Use a seamless metric
-  // asphalt texture and restrained polished sheen over the whole street grid.
+  // City streets have independent mesh UVs. Sample real asphalt colour
+  // and height in world metres, so paving stays continuous at junctions.
   if(cityMode>.5&&(kind==1.0||kind==25.0)){
-    vec4 broad=texture(surfaceMap,p.xz*.043);
-    vec4 aggregate=texture(surfaceMap,p.xz*.47);
-    vec4 fine=texture(surfaceMap,p.xz*1.63);
-    float grain=(aggregate.g-.5)*.19+(aggregate.b-.25)*.055+(fine.a-.5)*.085;
-    float weatherPatch=(broad.r-.5)*.079+(aggregate.r-.5)*.046;
-    vec3 asphalt=base+vec3(.022,.020,.018)+grain+weatherPatch;
-    if(kind==25.0)asphalt=mix(base*(.92+.19*broad.r),vec3(.28,.27,.25),smoothstep(.61,.85,aggregate.a*.45+fine.g*.55)*.85);
-    return asphalt*light+vec3(.082,.102,.125)*grazing*(.7+.5*broad.r);
+    vec4 broad=texture(surfaceMap,p.xz*.039);
+    vec2 uv=p.xz*.52;
+    vec4 asphaltTex=texture(surfaceMap,uv);
+    // One directional height sample adds micro-relief in sunlight. The
+    // implicit mip level suppresses the effect at oblique/distant views.
+    float relief=clamp((asphaltTex.g-texture(surfaceMap,uv+vec2(-.005,.002)).g)*.52,-.06,.06);
+    float worn=clamp(1.0+(broad.r-.5)*.50+(asphaltTex.r-.5)*.87+relief*sun,.63,1.34);
+    vec3 asphalt=base*worn;
+    if(kind==25.0){
+      float faded=smoothstep(.43,.63,asphaltTex.r*.54+broad.r*.46);
+      asphalt=mix(base*(.85+.30*asphaltTex.r),vec3(.35,.35,.33),faded*.8);
+    }
+    return asphalt*light+vec3(.065,.082,.104)*grazing*(.48+.66*broad.r);
   }
   if(kind==1.0||kind==25.0){
     // A faded bituminous binder with wheel-polished bands, tar repairs and grit.
     vec4 broad=texture(surfaceMap,p.xz*.047);
     vec4 chips=texture(surfaceMap,road*.315);
     vec4 grit=texture(surfaceMap,p.xz*1.17);
-    float ground=(chips.g-.5)*.31+(chips.b-.25)*.086+(grit.a-.5)*.11;
+    float ground=(chips.r-.5)*.24+(chips.g-.5)*.094+(grit.r-.5)*.11;
     float patchiness=(broad.r-.5)*.105+(chips.r-.5)*.036;
     float laneWidth=mix(5.8,max(2.8,roadHalf),isRealMap);
     float lane=abs(mod(route.x+laneWidth*.5,laneWidth)-laneWidth*.5);
@@ -70,10 +75,10 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
     float scar=repair*(1.0-smoothstep(.022,.052+min(.15,distanceEye*.001),joint));
     float resurfaced=repair*(1.0-smoothstep(.65,1.35,joint));
     asphalt+=resurfaced*(.033+.025*(broad.r-.5))-scar*.047;
-    asphalt+=.025*(chips.b-.3)*smoothstep(halfWidth-2.0,halfWidth-.2,q);
+    asphalt+=.025*(chips.r-.5)*smoothstep(halfWidth-2.0,halfWidth-.2,q);
     asphalt+=margin*(.016+.04*chips.r)*vec3(.96,.78,.62);
     if(kind==25.0){
-      float lost=smoothstep(.58,.84,chips.a*.36+broad.r*.24+chips.g*.4);
+      float lost=smoothstep(.43,.65,chips.r*.6+broad.r*.4);
       asphalt=mix(base*(.87+.19*chips.r),vec3(.31,.30,.26),lost*.95)+ground;
     }
     vec3 shade=vec3(.32,.437,.565)+vec3(.18,.206,.24)*lamp;
@@ -96,19 +101,20 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
   vec2 wall=vec2(p.x+.7*p.z,p.y);
   vec2 plane=abs(n.y)>.72?p.xz:(abs(n.x)>.72?p.zy:p.xy);
   if(cityMode>.5&&(kind==26.0||kind==27.0)){
-    vec4 dust=texture(surfaceMap,plane*.25);
+    vec4 dust=texture(surfaceMap,plane*.39);
     vec2 tile=kind==26.0?p.xz/vec2(.63,.82):plane/vec2(.84,.28);
     tile.y+=.5*mod(floor(tile.x),2.0);
     float seam=mortar(tile,.018);
-    float stain=.92+.16*dust.r+.08*(dust.a-.5);
-    return base*(stain-.23*seam)*light;
+    float stain=1.0+.29*(dust.b-.5)+.15*(dust.a-.5);
+    float stoneVariation=(grain_at(floor(tile))-.5)*.10;
+    return base*(stain-.19*seam+stoneVariation)*light;
   }
   if(kind==26.0||kind==27.0){
     vec4 dust=texture(surfaceMap,road*.23);
     vec2 tile=kind==26.0?vec2(route.x/.62,s/.82):vec2(route.x*.78+h*2.0,s/2.9865);
     tile.y+=.5*mod(floor(tile.x),2.0);
     float seam=mortar(tile,.017);
-    float stain=.92+.13*dust.r+.076*(dust.a-.5)+.06*(texture(surfaceMap,floor(tile)/512.0).a-.5);
+    float stain=.92+.15*dust.b+.076*(dust.a-.5)+.06*(texture(surfaceMap,floor(tile)/512.0).a-.5);
     float edgeAO=kind==26.0?smoothstep(.15,1.0,q-mix(8.6,roadHalf,isRealMap)):smoothstep(.0,.28,h);
     return base*(stain-.28*seam)*(.77+.23*edgeAO)*mix(light,vec3(.27,.44,.56),gallery);
   }
@@ -122,39 +128,55 @@ vec3 streetColor(float kind,vec3 p,vec3 base,vec3 n,vec3 v,vec3 route,float sun,
     if(cityMode>.5)glass=mix(base*vec3(.42,.57,.72),sky*vec3(.66,.78,.92),(.19+.55*f+.24*grazing)*(.72+.28*sun));
     return glass;
   }
-  vec4 grit=texture(surfaceMap,plane*.33);
+  // Painted shutters and industrial roller doors: fine horizontal
+  // ribs with a highlight and recessed groove, fading before they alias.
+  if(kind==23.0){
+    float ribs=p.y/.095;
+    float phase=6.2831853*fract(ribs);
+    float visible=1.0-smoothstep(.30,.70,fwidth(ribs));
+    float corrugation=(sin(phase)*.09+cos(phase*2.0)*.045)*visible;
+    float groove=(1.0-smoothstep(.06,.16,abs(fract(ribs+.5)-.5)))*visible;
+    float satin=pow(grazing,.7)*(.012+.026*sun);
+    float patina=(texture(surfaceMap,plane*.53).b-.5)*.24;
+    return base*(1.0+corrugation*(.5+.5*sun)+patina-.16*groove)*light+vec3(satin);
+  }
+  vec4 grit=texture(surfaceMap,plane*.46);
   vec3 albedo=base;
   if(kind==21.0||kind==29.0){
     vec4 weather=texture(surfaceMap,plane*vec2(.1,.049));
-    float stain=(weather.r-.5)*.16+(grit.r-.5)*.085+(grit.a-.5)*.09;
-    stain+=.063*(texture(surfaceMap,plane*vec2(.5,.03)).r-.5);
+    // Photo-derived chipped plaster plus vertical rain tracks; avoid
+    // pretending the facade texture is a photograph of this building.
+    float stain=(weather.b-.5)*.25+(grit.b-.5)*.48;
+    stain+=.12*(texture(surfaceMap,plane*vec2(.47,.035)).b-.5);
     if(cityMode>.5&&kind==21.0){
-      stain*=.56;
-      albedo*=vec3(1.075,1.021,.948);
+      float risingDamp=1.0-smoothstep(.1,.72,p.y);
+      stain-=.065*risingDamp;
+      albedo*=vec3(1.045,1.012,.972);
     }
     albedo*=1.0+stain;
     if(kind==29.0){
       vec2 block=plane/vec2(.87,.38);
-      block.x+=.5*mod(floor(block.y),2.0)+.035*grit.r;
-      albedo*=.88+.22*texture(surfaceMap,floor(block)/512.0).a-.28*mortar(block,.026);
+      block.x+=.5*mod(floor(block.y),2.0)+.035*grit.b;
+      albedo*=.92+.16*texture(surfaceMap,floor(block)/512.0).a-.24*mortar(block,.026);
     }
   } else if(kind==30.0){
-    float vein=grit.r*.24+(grit.a-.5)*.14;
+    float vein=grit.b*.22+(grit.a-.5)*.14;
     float transmission=.34*sun*max(0.0,dot(-n,normalize(vec3(-.83,.52,.34))));
     return albedo*(.91+vein)*(light+vec3(1.0,1.0,.42)*transmission+vec3(.02,.085,.03));
   } else if(kind==31.0){
-    float bark=texture(surfaceMap,plane*vec2(.55,2.4)).r;
-    albedo*=.76+.27*bark+.24*grit.g;
+    float bark=texture(surfaceMap,plane*vec2(2.4,.55)).b;
+    albedo*=.74+.35*bark+.17*grit.a;
   } else if(kind==24.0){
-    albedo*=1.0+.14*(grit.g-.5);
-    // Dry ground and mapped greens retain broad texture in open lots;
-    // asphalt ribbons stay dark and understated.
-    float terrainMask=smoothstep(.34,.56,max(base.r,base.g));
-    vec4 weather=texture(surfaceMap,p.xz*.039);
-    albedo*=1.0+terrainMask*((weather.r-.5)*.23+(grit.a-.5)*.08);
-    light+=vec3(.04,.035,.022);
+    // Sandy coastal ground keeps the photographed rock and sand detail.
+    // Tint the photo with the mapped terrain class rather than replacing
+    // parks and dirt roads with generic sand.
+    float vegetation=smoothstep(.0,.10,base.g-base.r);
+    vec4 weather=texture(surfaceMap,p.xz*.037);
+    float detail=mix((grit.a-.5)*.48,(grit.b-.5)*.29,vegetation);
+    albedo*=1.0+(weather.a-.5)*.32+detail;
+    light+=vec3(.035,.029,.019);
   } else {
-    albedo*=.94+.12*grit.r;
+    albedo*=.94+.12*grit.b;
   }
   return albedo*light;
 }

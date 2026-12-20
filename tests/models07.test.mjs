@@ -34,6 +34,41 @@ test('All roster models carry original geometry, distinct dimensions and real ax
   assert.equal(sizes.size,4);assert.equal(silhouettes.size,4);
 });
 
+test('Upgraded stock skins stay within the triangle budget, with nondegenerate faces and joined glass normals',()=>{
+  for(const id of ids.slice(1)){
+    const m=stock.get(id),normal=(t,k)=>m.data.slice(t*30+k*10+3,t*30+k*10+6);
+    assert.ok(m.data.length/30<=9000,id+' exceeds stock triangle budget');
+    for(let t=0;t<m.data.length/30;t++){
+      const [a,b,c]=[0,1,2].map(k=>xyz(m,t,k));
+      const [u,v]=[b,c].map(q=>q.map((x,k)=>x-a[k]));
+      assert.ok(Math.hypot(u[1]*v[2]-u[2]*v[1],u[2]*v[0]-u[0]*v[2],u[0]*v[1]-u[1]*v[0])>1e-10,
+        id+' degenerate face '+t);
+      for(let k=0;k<3;k++)assert.ok(Math.abs(Math.hypot(...normal(t,k))-1)<1e-5,
+        id+' invalid normal '+t);
+    }
+    for(const [pane,triangles] of m.panes.entries()){
+      const seen=new Map();
+      let curved=false;
+      for(const t of triangles){
+        const first=normal(t,0);
+        for(let k=0;k<3;k++){
+          const key=xyz(m,t,k).map(x=>Math.round(x*100000)).join('/');
+          const n=normal(t,k);
+          if(seen.has(key))assert.deepEqual(seen.get(key),n,'Cracked normal seam in '+id);
+          else seen.set(key,n);
+          if(n.some((x,i)=>Math.abs(first[i]-x)>1e-3))curved=true;
+        }
+      }
+      assert.ok(curved,id+' pane '+pane+' lacks smooth shading');
+      const patch=new Mesh(3);
+      buildDamageGlass(patch,pane,1,1,id);
+      const glazed=triangles.flatMap(t=>m.data.slice(t*30,t*30+30));
+      assert.deepEqual(Array.from(patch.data.slice(0,glazed.length)),Array.from(glazed),
+        id+' damaged pane no longer shares its stock surface');
+    }
+  }
+});
+
 test('Every production window pattern replaces the correct glass and damaged tyres remain rigid',()=>{
   for(const id of ids.slice(1)){
     const m=stock.get(id),rig=makeDamageRig(m);

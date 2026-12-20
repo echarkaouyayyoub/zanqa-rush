@@ -1,10 +1,127 @@
 extends Node
-## Original PCM bank, synthesized once. Godot's mixer handles resampling, stereo
+## Offline PCM bank and model-specific cylinder pressure waves, synthesized once. Godot's mixer handles resampling, stereo
 ## position and reflections. Nothing here advances an oscillator on a game tick.
 
 const RATE := 22050
-const GEARS := [52.0, 88.0, 126.0, 168.0, 210.0, 260.0] # km/h
-const SHIFT_TIME := 0.115
+# Model engine orders and approximate gearing, not vehicle dyno measurements.
+const PROFILES := {
+	"zr27":{"idle":920.0,"red":7000.0,"gears":[52.0,88.0,126.0,168.0,210.0,260.0],"pulses":[1.0,.95,1.03,.96],"phase":[0.0,.006,-.003,.004],"bassy":.15},
+	"golf":{"idle":800.0,"red":6500.0,"gears":[49.0,91.0,132.0,179.0,225.0,260.0],"pulses":[1.0,.90,1.04,.95],"phase":[0.0,.006,-.005,.008],"bassy":.13},
+	"m3":{"idle":850.0,"red":8000.0,"gears":[54.0,94.0,139.0,185.0,232.0,285.0],"pulses":[1.0,.93,1.04,.94,1.02,.97],"phase":[0.0,-.003,.004,0.0,-.004,.003],"bassy":.08},
+	"mustang":{"idle":720.0,"red":7100.0,"gears":[63.0,105.0,151.0,199.0,247.0,290.0],"pulses":[1.13,.72,1.1,.84,1.18,.77,1.1,.82],"phase":[0.0,.011,-.009,.006,0.0,-.011,.006,-.006],"bassy":.25}
+}
+const GEARS: Array = PROFILES.zr27.gears
+# CC0: domasx2's loop_0.wav, OpenGameArt, 2011 (public domain / CC0 re-release).
+# https://opengameart.org/content/racing-car-engine-sound-loops
+# Original SHA256 69d74b106509037ce547429e4c3f9ae906b0fffe88d0bb8b3b5a8b0cfc239048
+# Same filtered, crossfaded 11025 Hz signed PCM8 as the Web client; not a model recording.
+const ACOUSTIC_PCM := (
+	"W1tbW1xbXFxcXFxcXFxcW1tbW1tbXFxcXFxdXV5eX2BgYWFiY2RkZGRkZGJiYmFhYWBfXl1cW1paWVdWVVRTUlFQTk1LSkhHRUNCQUA+PTw7OTk3NjUzMS8v" +
+	"LiwsKyopKSkoJycmJSQjIiAfHhwbGhkYFxUTEhAPDg0NDAsKCQgGBQQCAf/9+/j39PLw7uzr6efl4+Lh393b2tjX1dTS0M/MysjFw8LAvry6uLa0s7Gwr62s" +
+	"q6qpqamoqKenp6ampaSjo6KioqKioaKio6OjpKSlpqeoqaqsra6wsrO2uLu9v8HExsnLzdDS1dbY2dvc3uDi4+Xn6ers7e/x9Pb4+v3/AgQGCAsOEBIUFhcZ" +
+	"Gx0eHyEjJCUmJigpKSoqKywsLS4uLi4uLzAwMDAwMTAwMC8vLzAwMDAxMjIzMzQ0NDU2Nzc4OTk6Ozw8PT9AQUJDRUZHR0hKS0tMTUxNTU5OT1BQUFBQT09O" +
+	"TUxMSklJR0ZFQ0JAPjw6ODUzMC4sKiglIyAdGxcVExANCgcFAgD++/j18/Du6+jl4uDd2tfV0s7Lx8XCvru4tbKvraqopaOhoJ6dm5qZmJeXlpWUkpKRkI+O" +
+	"jY2NjIyMjY2Njo6PkJGSk5SWl5manJ6go6aoq62wtLa5u7/BxMbIy83P0dPV2Nrc3+Lk5+rt8PP3+f3/AgUICg0PEhUXGBocHyEjJScpKi0vMDI0NDU2Nzc4" +
+	"ODk5Ojo6Ozs7Ozw8PD09Pj4+Pz9BQUJCQ0NDRERERUVGRkdHSUlKS0xNTk9QUVJSU1RUVFRVVlZWWFhYWVlaW1tbW1paWllYV1VVVFNSUU9OTEpJRkVDQD07" +
+	"ODUzMC0qJiMhHhsYFhMQDgoIBQMB/vv59vPx7+zp5+Ph3trX1NHOzMjFwr+8ube1tLGvrqyqqaempKOhoJ+enZybmpmYlpWUk5KRkZCPjo6PkJGSkpOUlpiZ" +
+	"m5yen6Gjpaepq62usbK0t7m7vL/BxMbIyszO0dPV2Nrc3+Hk5+ns7/H1+Pv+AgUJDA8SFBYYGhwdHyAiIyUnKCorLS8xMjQ1NjY4ODk7Oz09PT4+Pz4+Pj4+" +
+	"PT4+PT0+PT09PT4+Pz8/P0A/QEBBQkNDRERFRkZHSEhISUlLS0xMTU1OT09QUFBQUFBPT05NTEtKSUhHRURCQD8+PTw5NzUzMS4rKSYkIR4bGBYTEA4LCQYC" +
+	"//37+PTy7+3q6OXi4N3a19TSz8zKx8XDwb+9vLq4trSysa+trKqoqKalpKOioJ+enZybmpmYmJaWlZSUlJSTk5OTlJWWl5iamp2foaKkpqmqrK+wsrS3uLq8" +
+	"vsDCxcbIy87Q0tXX2tzf4ePl6Ovu8fT3+v0AAwYJCw4RExYYGh0eICIkJScoKistLjAxMjM0NTU2NjY3Nzg3ODc3Nzg3Nzg4ODc3NjY2NjY2NjY2NTU2NjY2" +
+	"Nzg5Ojs8PT9BQ0RFR0hJS0xNTk9PUFFRUlNUVVVWVldYWFhZWVlYWFZWVlZVVFRSUVFQTk1LSkhGREJBQD08Ozg2MzAtKicjHxwYFBANCQUC/vv39PHu6+jl" +
+	"4uDd2tfV0tDNycfDwL27uLWzsK6sqqinpaOioJ+dnJycm5uam5qamZiZmZmZmZmampucnZ6foKGho6Smp6mqra+xs7W4u72/wsXHyszP0tXX2dvd3+Lk5ufp" +
+	"6+3v8fP09vj5+/4AAgMFBwkLDQ8RExQWGBscHiAhIyQmJykqKywuLi8vMDAxMTIyMjMzNDQ1NTU1NTU0NDQ0NDQ1NTU1NTY2Nzc3ODg5Ojo6Ozw8PT0+Pj9A" +
+	"QUFCQ0NERUVGRkZHR0dHR0dHRkZGRURDQUA/Pj48Ozo4NzU0MzEvLSspJyUiIB0bGRUTEQ8MCQYEAv/9+/n39PLw7uzq6OXj4d7c2djV09DOy8nHxcPAvru5" +
+	"trOxrqyqp6WjoaCenZybmpqYl5aVlZSTkpKRkZGRkZGQkJCRkZGTlJWXmJqcnZ+goqSlp6mrrbCytbi7vsDDxsjLztHT1tjb3eDi5Ofp7O7x9Pb5/P8DBQgM" +
+	"DhIVFxocHyEjJicqLC4wMjM1Nzg5Ojs8PD09Pj4+Pj4/Pj4+Pj4+Pj4+Pj49Pj09PT09PT09PT0+Pj4/P0BAQUJCRERFRkdHSEpKS0xNTU5PUFBRUlNTU1RV" +
+	"VVVVVVVVVVRUUlJRUE9OTUxKSUhGRUNCQD48Ozg2NDEvLCkmIyEdGhcTEAwIBQL//Pr29PHu6+jm49/d2tfU0c7MycfEwb67ubazsa+tq6mopqSjoZ+fnZyb" +
+	"mpqZmZmZmZqampqbm5ubm5ucnZ6goaKkpqepq6yusLK0tri6vL7AwsTGx8nMzc/R09TX2dvc3uDi5Obo6ezu8fP1+Pr9/wIEBwkLDhASFRcZGxweHyEjJCYm" +
+	"KCkqKywtLjAxMjIzNDU2Nzk6Ojs8PD0+Pj4+Pj4+Pj4+Pj4+Pj4/Pz9AQEBAQEBAQEFBQUJCQkNEREVGR0hJSUpLS0xMTU5OTk5OT05OTk1NTEtJSEZFQ0E+" +
+	"PTs5NzY0MjAuKykmIyAdGxgVExANCgcEAv/8+fbz8O3q5+Ti397b2dfV09HPzcvKyMbFwsG/vbu6uLe1tLKwrqysqqinpqWkpKSjoqGhoaCgn5+fn56enp6e" +
+	"np+fn6ChoqOkpaaoqausrq+wsrS2t7m7vsDBw8XHycvNz9HS1NbY2tze4ePl5+rs7vHz9ff6/P4BAwUHCQwNDxERExUWGBobHSAiIyQmKCkqKywtLS4uLi8v" +
+	"MDAwMDAwMDAxMDAwMDExMC8vLy8vLy8uLi4vLy8wMDEyMzQ0NTY4OTo8PT9AQUJERERERUVGRkdHSEhJSUlJSUlJSUlISEdHR0dGRkVERENBQD8+PDs6OTc2" +
+	"NDIwLispJyUiHxwZFhMQDAoHBAH++vf18vDt6+nm5OLf3drX1dLPzMrHxMG/vLq4tbOwr66tq6qpqKempaWkpKOkpKOjo6Oio6OjpKSkpKWmp6ipqqyur7Cx" +
+	"s7S1t7i6vL7Aw8XHyszP0dPV2Nrd3+Hj5ufq7O/w8vT2+Pn7/gABAwYICgwODxETFRYYGhscHR4gISMjJCUnKCorLC0uMDAxMTIyMjIzMzMzMzQ0NTU1NDU1" +
+	"NDQ0NDQ0NTY2Njc4ODk5Ojw9Pj9AQUFDREVGR0dISUpLTE1NTk5PT09PT09PTk5NTU1MS0tKSEdGRUJBPz48Ojg2MzEvLCkmIyAcGRYSDwwKBwQB/vv49vLw" +
+	"7evo5ePh393a2NbV0tHPzcvJx8XCwL68uri1s7KwrqyrqainpaSkoqKhoKCfnp6enZ2dnJycnJybnJycm5ycnJ2en6Cho6Smp6iqrK6wsrS1t7m7vr/Bw8XG" +
+	"yczNz9HU1tnb3eDh5Obo6uzu8PL09/n7/QADBQgKDQ8RExYYGhweHyEjJCYnKCosLS8xMjM0NDU2Njc3Nzc4ODg4ODg5ODg4ODg4ODg4ODg5OTk5Ojo5Ojs7" +
+	"Ozw9PT4+P0BBQUFCQ0RFRUZGR0dHSEhJSUpKSktMTExNTU5OTk5OTU1MS0tJSUhGRURDQT89Ozk3NTMxLy0rKSclIiAdGxgVExANCgcFAv/9+vf18u/t6ujl" +
+	"4t/c2dbT0MzJxsPAvLm2tLKwrqyqqKimpaOhoJ+enp2dnJ2dnZycnJubm5ubmpubm5ydnp+goqSlpqiqrK2vsrO1t7m7vb/Bw8bIys3P0dTV2Nrd3uDi5Obo" +
+	"6uzu8PL09/j6/P4BAwYICw0PEhQXGRobHB0fICIjJCUmJygpKiorLC0uLy8wMTIzNDU1NjY2Njc4ODg4OTk6Ojs8PD09Pj5AQEFBQkNERUZGRkdHSElKSktM" +
+	"TU5QUFFRUlJTU1RUVFVWVlZWVlVVVFNRUE9NTEpIR0ZEQkE/PTs5NzUyMC0qJyQhHhoXFBEOCwgFAv/8+ff08O7r6ebk4d/d29nX1NPRzs3LycfFxMPBv769" +
+	"u7q4t7WzsrCvrayrqqmop6alpaSioqGhoaCfn56enp6dnZ2dnZ2en6ChoqOlpqeoqaqrra6vsLGztbe4ury9v8HCxcfIys3P0NLU1tfZ293f4eLl5+rt8PL1" +
+	"+Pv9/wEEBggJDA0QEhQWGBscHyEjJScoKSstLS8vMDEyMjMzNDQ1NTY3Nzg4ODg4OTk6Ojo7Ozw8PDw8PT09Pj4/QEBCQ0RFRkhJSUtLTE1OTk5PT1BQUFBQ" +
+	"UVFRUFFQUFBPT05NTEtLSUhIRkVCQT89PDo4NjQyMC0rKSclIiAeGxgVEg8MCQYC/vz49fLu7Onm49/d2tjV09DOy8nHxMK/vbu4tbOwr6yrqaempaSjoqGg" +
+	"n5+fn5+foJ+fn5+foKCgoKChoaKio6Slpaeoqaqrra6vsbKztri6vL2/wcTGyMvNz9HT1tjb3N/h5Obo6uzu7/L09vn7/QACBQgKDRARFBYZGx0eISMlJygq" +
+	"Ky0uMDEyMzQ2Nzc4OTo7Ozw8PT0+Pj9AQEFBQkJCQkFAQEA/Pz8/P0BAQEBAQUFBQUFDQ0RERUVGR0hJSktMTU5PUVJTVFVWVlVVVFVUVFNTU1NSUVBOTUxL" +
+	"SUhGRUNBQD47OTY0MS4rKCUiHhsYFRIPCwgEAP359vPw7Orn5OHf3NrX1NLPzMrHxcPBvry6uba0sbCtrKqpp6alo6KhoZ+enZycnJycnJ2dnZ6enZ6enp2e" +
+	"np6en5+goKGioqOkpaWmp6iqq6yusLGztba4ury+wMPFyMrMz9HS1NbY2tvd3+Hi5Obo6evs7vDy9Pf4+/3/AgQGCAoMDQ8RExUXGRsdICIkJygqLC4vMDIz" +
+	"MzQ1NjY3ODk5Ojs7PD09Pj4/QEFCQkJCQ0NDQ0NDQ0JDQ0RERUVGR0hISUpLTE1PT09QUFFRUlJSUlJSUlNTU1JTU1NSUlFRUFBOTU1MS0lIRkVDQT89PDo4" +
+	"NjQyMS4sKigmIyEeHBoXFBIQDQoIBgQB/vv49vTx7+zp5uTh39vZ1tPQzcrHxcLAvbu4trSysK6trKqpqKempaWkpKOioaCfn56enJuampmZmJeXmJiYmZqb" +
+	"nZ+goaOlp6iqq62vsbS1t7m7vsDDxcfKzM7R09bY297g4uXn6+3w8vX4+v0AAgQHCg0PEhQWGBodHiAhIyUmJygpKiwtLi8vLzAxMzQ1NjY3Nzg5Ojo7Ojo5" +
+	"OTk6Ojo6Ojo7Ozw7PDw8PT0+Pj4/QEFBQkNDREVFR0hJSkpLS0tMTExLS0pLSktKSkpKSkpJSEdHRkVEQ0JBQD48Ojg2NDIvLSsoJiQhHxwZFhMPDAgFAv/9" +
+	"+vf08u/t6+fl4uDd3NrZ1tTS0c/MysfFw8C+u7q4trSzsbCurauqqKempaWlpKOjo6KhoZ+gn56dnZycnZ2dnJycnJycnJycnJydnZ6foaOkpqiqrK2vsbO0" +
+	"trm6u72+wMLExcfJy8zO0NLV19nb3uDi5Ofo6+zv8vX3+fz/AgQHCgwPEhUXGRsdHiAiIyQnKCosLi8xMjQ2ODk6Oz0+Pj9AQUJDRERFRUZHR0hJSktLTE1O" +
+	"Tk5OT09PT09PUFFRUlNVVldYWltcXl9gYWJjY2VlZWVlZGNjY2JgX19eXVxbWllXVlRSUE5MSkhGRUNAPjw5NjQxLywpJyQhHxwZFhMQDQkGAwD8+PTw7enl" +
+	"4t/b19XRz83KyMXDwb++vLq4tbOxr62rqaako6GfnZybm5qZmZiYmJiYmJiYmJmYmJmZmpqam5ycnZ6goKGio6WmqKmqrK2vsLGytLa4ubu9v8HExsnMztHT" +
+	"1tjb3d/h5Obo6u3w8vX2+fv+AAIEBwkMDxEUFhkbHR8hIyUnKSosLS8xMzU2Njg6Ozw9PT4+Pz8/QEFBQkJEREVGR0dISEhHR0dGRkZGRkZGRUVFRUZGRkdH" +
+	"SElJSkxMTk5PUFFRUlNUVFVVVVZXV1dWVVVVVVRTUlFQT01MS0lIRkRCQD48Ojc1Mi8tKygmIh8cGRYTEA0KBwQB/vr39fPw7evp5uTh39za19TSz8zKyMXD" +
+	"wL+9u7i2tLGvrqyrqqinpqWkoqGfnp2bmpqZmZmZmJmYmJeYl5eXl5aXmJiYmJmZmpqbnJ2en6CjpKanqausrq+wsrO0trm7vb/CxMbIyszO0dPV2Nvc3+Dj" +
+	"5efp6+7x8/X5+/4BBAcLDRASFBcaHB4gIiQnKCstLjAxMzQ2ODk6Ozw9Pj8/QEFCQ0NEREVGR0dISUpKSkpKSUpJSUlKSkpKSktMTE1NTlBQUVJTVVVVV1dX" +
+	"WFhYWFhXV1dXVlVVVFRTVFNTUlFRUFBOTk1MSklHRkRCQD48Ojc1MjAtKiglIyAdGhcUEg8MCQUC//369/Ty7+zp5+Ti4N7c2djW1NLQzcvJx8XCwL68urm3" +
+	"tbKwr62sq6qop6alpKOioaGhoJ+enp6dnZ2cm5uampqampqbm5ucnZ6hoqOkpaanqKqrrK2vsLGys7W3ubu9v8HExsnMztHT1tja3d/g4+Xn6uzv8fT2+fz/" +
+	"AgQGCAoMDg8RExUXGBkbHR8iIyUmJykrLC4vMDEyMzQ0Njc5Ojs8PD0+PkBAQEBAQUFCQ0RFRUZHSEhISUpLS0xNTU5QUVJTU1RUVFVVVVVWVVZWVldXV1hX" +
+	"V1dWVlVVU1JRT05NS0lHRkNBPz06OTY0MC4rKSUiIBwZFRIOCwkFAwD9+vf18vDt6+jm4+De3NrX1tTRzszLyMbEwsC+vLu5t7a0s7Gwr62trKuqqamop6em" +
+	"paWlpKSko6KhoKCfn5+enZ2dnZ2dnp6foKGho6SmqKmrrK6wsrO1tri5u72+v8HDxcfJy8zP0dPW2Nrd3+Hj5efq7fDy9fj6/f8CBQgLDQ8SFBYYGhweHyAi" +
+	"IyYnKSstLjAyNDY3OTo7PD0+QEBAQUJDQ0NDRENERERERERERERERERFRUZGRkdISElKS0xNTlBRUlRVV1laXF1dXl9eX19fX19fX15dXl5eXV1cW1paWVhW" +
+	"VFNSUE1LSUdFQ0E+Ozk3NTIvLSspJiQhHxwZFhQRDgoHBAH++vf08O3p5+Pf3NnW1NHPzMrHxcLBv727ube1s7KwrqyrqqmnpqSjo6KhoaCfn5+fn56enp2d" +
+	"nZydnZycnJydnZ6en5+foaGipKWmp6iqq62usLKztbe4ury+wMPFyMrNz9LU1tja3N/h4+bn6evt7/H09fj5+/4AAwUHCQsNDxETFRgZGx0fIiQmKCssLjAx" +
+	"MzQ2Nzk6Ojs8PD4/QEFBQkJCRERERUVFRkZGRkZGR0dISElJSUpLTExMTU5OUFBQUVFSUlNTU1NTU1NTU1JSUlJRUVBPT05NTUxKSUhGREJBPz06ODYzMS8t" +
+	"KigmJCEfHBkXFRIPCwgGAgD9+vf08e/t6ujm4+Hf3dvZ19XS0M3LycjFw8G/vLu4t7W0s7KwrqyrqaelpKKgn52cmpmYl5eWlZSTkpGRkZCQkJCQkJCQkJGS" +
+	"k5OTlJaXmJmam52en6GipKWnqaqsrrCytbe5vL7Aw8XIys3Q0tXY293g4+bo6+7x9Pb5/f8CBgkMDxIVGBseICMlKCstLzI1Nzk7PD4/QUJERUZGR0hJSkpL" +
+	"S0tMTE1NTU9PUFFRUlJTU1NTU1NTU1NTU1NTVFRUVVVWV1hZWVpaWlxcXFxcXV1cXF1dXV5fX19fXl5dXFpZWFdVU1FPTUtIR0RBQD47OTc1MzIvLSspJyQh" +
+	"HhwYFhMQDQoHBAH9+vfz8Ozp5eLf3NrX1NHPzczKyMbDwsC+vLu6t7WzsbCtq6mopqWkoqGgn56dnJybm5qZmZiYmJiXmJiYmJiYmZqanJydnqCho6Wmp6mq" +
+	"q62vsLK0t7i5u72/wcLFxsjLztDS1dfa3d/i4+bo6uzv8PP19/r9/wIFCAoNDxETFRgaHR4gIiQmKCorLS8xMzQ1Njk7Oz0+Pj9BQUJCQ0NFRUVFRUZHR0dI" +
+	"SEhISUlKS0tMTU1OTlBQUlNTU1RVV1dYWVlZWlpbWlpbW1paWllZWllZWVlYV1dWVVNTUVBOTEpIRkRBPzw6NzQyMCwqJyQgHRkWEg8LBwMA/fn28/Hu6+fl" +
+	"4uDd2tjW09HPzMrIxsTBv727ube0srCtq6qopqWjoqGgnp6dnJybmpqZmZmZmJiYl5eXlpaWlpeXlpaWlpaWlpaXl5iYmZqcnaChoqSmqKqsrrCytLa4ury9" +
+	"wMLDxsjKzM7Q0tXX2dze3+Lk5+rs7vHz9vn8/wIFCAsOERMWGRseHyEjJSYoKiwvMTM1Nzk6PD4/QEJDQ0RERUVGR0dHR0hHR0hHR0hISEhHSEhHR0dHR0dG" +
+	"RkZHSEhJSkpLTE5QUVJTVFVVVldXV1dYWFhYWFhYVlZVVVRTU1JRUFBOTkxLSUhHRkRCQD89Ozk3NTMxLiwqKCYkIR8dGxgWExEPDAkGAwH9+vj18u/t6ufk" +
+	"4t/d2tfV09HOy8nHxcLAvbu5t7Wzsa6tq6qnpaSioaGfn56dnZ2dnJybm5ubm5uampmZmJiYmZmam5udnp+goqOlpqiqq62vsrS1t7m6vL/BxMfKzM7R1NbZ" +
+	"2t7g4uTn6ert7/L09vj6/f8CBAcKDA4QExYYGhseHyEkJigpKy0vMTM0NTc4Ojw9Pj4/QEJERUZHSUpLTE1OT09QUFFRUVBQUVBRUVFRUlJSUlNUVFVVVVZX" +
+	"V1dXWFhYWFhZWVlZWFhYV1dXV1ZVVVRTUlBPTUxKSUdFQkA+Ozk3NDEvKyglIyAdGhgVEg4LCAUC/vv39PHv7Onm4+Hf3drY1tXT0dDOzMrJx8XDwb+9u7m4" +
+	"trWzsrCvrayrqqimpaOhn56cmpmYl5WUk5OTkpGQkI+Pjo6Ojo2NjY6Ojo+PkJGSk5WWmJqbnJ6foqSlp6mrrK6ws7a4u77Bw8bJzM/S1Nja3N7h5Obp7O/x" +
+	"8/b6/QAEBgkMDxIVGBsdICIlJykrLS8xMzY4OTw+QEFCREVGR0hISUlKSktLTExMTU1NTU5OTk5OTk5OTk5NTU1NTExMTExMTU1OT09QUVJTVFVWV1hZWltb" +
+	"W1xcXFxdXV1dXVxdXFtaWllYVlVUU1BOTUtJRkRBPz06ODUzMS4sKigmIyEfHBkWExANCQUC//v49PHt6ebj4d3Z1tPRzszJx8TBwL68uri2tLGvrauqqKak" +
+	"oaCdnJuZl5aVlJOSkpKSkZGRkpKSkpOTk5SUlJWWlpeYmZqcnp+ho6aprK2vsbO1t7i7vsDBw8XHycvN0NLV19rc3+Hk5unr7e/x8/X3+fz+AAIEBwkMDhAS" +
+	"FRcZGx0fISMlJygqKy0uLzAyMzQ1Njc4OTs7PDw9Pj4/QEFCQ0RGRkdISUlJSUlJSktLTExNTU1OTk9PT09QUFJSUlNUVVZXWFhZWltcXF1dXV1dXV1dXVxc" +
+	"W1paWVhXVlRSUE5MSUdEQj88Ojc2MjAtKyclIh8bGRUSDwsIBQH++vf08e7q6OXi4N3b2NbU0tDNy8nHxcPBv769u7q4t7W0s7KxsK+urayrqainp6Wko6Kh" +
+	"oJ+fnp6enZybm5qZmpmZmZiZmZqampubnJydnZ6foaOlpqepqqytr7Cys7S2t7q8vsDCxMbHyczO0NLU1tjb3eDi5efq7O/x9Pf6/P8CBAcJDA4QExUXGRsd" +
+	"HyIkJigqLC8wMzU3ODk7PT0+P0BBQUFBQkJDQ0NEREVFRUVFRUVFRERERERERENDREREREVGRUZHSElKTE1PUFFSU1NUVFVWVlVVVVVVVFRUU1NSUlJRT05O" +
+	"TUtKSEdGREJAPjw7OTc1MzEvLiwpJyUjIR4cGRcVEhANCgcEAP369vPw7Onn4+Dd29jW1NHPzcvJx8XDwb+9ure0sq+sqqekoqCenJqYl5aVlJORkZCQkI+P" +
+	"jo6Ojo6Oj46Pj5CRk5SVlpeYmpudn6Cho6WnqKqsr7K0trm7vcDEx8rN0dTW2dve4eTn6ezv8fT2+fv9AAIEBwkLDxEUFxodHyIkJikrLC4wMjQ1Nzg6Ozw9" +
+	"Pj8/QEJDQ0RFRkZHR0hJSkpKS0tMTE1OTk5PT09PUFBRUVFSU1RUVFVXV1dXV1hZWltcXV1fYGFiYmNjY2RjZGNjY2NiYWBgXlxbWlhWVFFPTktIRkJAPTk3" +
+	"MzAtKSYjIB0bFxMPCwgEAP359vLu6+jl4d/b2NXSz83KyMbDwb+9uri2tbOxr62sqqinpaSjoqCfnp2cm5qamZiYl5aWlpaWlpaVlpaWlpaWlpeXl5eXl5eY" +
+	"l5mZmpqbnJ6foKKjpaeoq62vsbO1uLm7vb/AwsTGyMnKzM7Q0dTW19nb3N/g4+Tn6ezv8fT2+fv+AQMGCQwOERMVGBsdHiEjJScqLC8wMjU2ODo8PT9AQUNE" +
+	"REZGSElKS0tMTE1NTk9PT09PT1BQUFBQUE9QUFFQUFFTVFVVV1laXFxeX2BgYWJiYmJiYmJgYF9gX15dXVxaWVhXVlRUUlFPTkxLSkhHRUNBPz48Ojc0MjAt" +
+	"KykmJSMgHBoXFBEOCwgFAf78+fb08e/s6efl4t/e29nW09HPzMnGw8C8ubazsK2rqKWioJ6dnJqZmJeWlZSTkpKRkZGQj4+Pjo6OjY2Ojo6Oj5CQkZKUlZeZ" +
+	"mpyeoKKkpqiqra+xs7S3ubu+wcPGyczP0tXY2t3g4+bn6u3v8vT4+v0AAwYJDA8RFBYZGx0fICIkJigpKy0uLzEyNDU2ODk7PD0+P0FBQkJDQ0NEREVFRkZH" +
+	"R0dHSEhHR0dISEhJSUpKSktMTE1OUFFSU1NUVVZWV1dXVlZWVlZWVlVVVVRUVFNTUlFRUE9OTk1MSkhFQ0JAPjw6NzU0MS8tKickIR4aFxMPCwgEAf349fHu" +
+	"6ufl4t/d2tjW1NLQz83LycfFw8G/vbu5t7WzsK+trKqpqKempqSko6OioaGgn5+enZ2cnJycm5uamZmZmJiYmJiXl5iXmJmZmpqam5ucnZ+hoqSlpqepq6yt" +
+	"rrCxsrS1t7m7vb7AwsPFx8nLztDS09bY297g4uXo6+7y9fj8/wIGCQwPEhUXGh0gIiQmKSwvMTQ3OTw+QEJERUhJSkxOT1BQUVFSU1NTVFRUVVVVVlZWVldW" +
+	"VlZWVlZXV1dXWFhYWVlaW1tcXV5fYGFiY2NjZGRkZGNjY2JhYGBfXVxbWllYV1ZVVFJQT01MSUhGQ0E/PTo4NTQyMC4rKSYkIh8dGhgVExEODAkGA//8+fXy" +
+	"7uvo5uPg3tvY19TT0c/MysjHxcPBwL68ubi2s7Gvraupp6ako6OioqGgn56enZycnJycnJycnJycnJycnJ2enp+goqOlpaeoqqqsra+xsrO2uLq8vsDCxMfK" +
+	"zM/R09bZ293g4uTm6Ovu8PL19/n7/f8CBQcJCw4QEhUXGRsdHyAiJCYoKSssLi8yNDQ1Njc4OTk7PD0+P0BBQkRFRkdHSEhJSUpLTExMTE1OTU5OT09PT1BQ" +
+	"UlJUVVZVVldYWFlaWlpbW1xcXFxcXFtbWllYV1VUU1FQTUtJR0VCQD47Ojc1MzEuLCkmIyEeGxgVEhAMCAUB/fr28u/r6OXh39zZ19TSz83KyMbEwsC+vLq4" +
+	"trSysK+tq6mopqWkoqGgnp2cmpmYlpWUk5OSkpGQkJCRkZGRkZGRkpOTk5SUlJSVlZWWl5eYmZqbnJ2foaKkpaeoqqyusLK0tri5u73AwsXHycvN0NHU19ja" +
+	"3d/h5Obo6+7x8/f6/P4BBAYKDA8SFRgbHiEkJyksLjAzNTg5Oz5AQkNFRkdJSktMTE5OT1BRUlNTU1NTU1RUVFRTU1NTVFRUVFRTU1RUVFNUVFRUVFVVVlZW" +
+	"VldYWFlZWVlaWlpaWVhXV1ZVVVVUUlJSUVBQT05NS0lIRkVDQT8+PDo3NDIvLiwqKCUkISAeHBsZFxUSEA0LCAUDAP779/Xx7uvp5uPg3drY1dPRz83LycfG" +
+	"w8K/vby6uLe1s7Kwrq2rqqinpqSjoqKhoJ+fnp6cnJybmpqampmZmZmZmpubnJ2dnp+goqSlp6iqq6yusLK0tri5ury+wMLExsjKy83Q09XY2t3g4uTn6evt" +
+	"8PL09vj7/QACBQcKDA4QEhUXGRseICIkJykrLS8wMjM1Njg5Ozw9P0BBQkNERkdISUpKS0xMTU5OTk9PT09QUFBRUVFRUVFRUlJTU1JSUlFSUlNSUlFRUVBQ" +
+	"UFBQUFFQUE9PTk5OTUtKSUhHRURCQT48OTc0MS8tKigmIyIfHRoYFhQRDwwJBgQB//z69vTx7+3r6efm4+Hf3dva2NfU0tDOzMrIxsXDwsG/vr27uri3trW0" +
+	"s7KxsK6trKupqainp6alpaWkpaSjoqGhoKCgoKCgn5+foKGioqKjpKSlp6iqq62vr7Gztba4ury9v8HDxcfKy87P0dTW2dve4OLl5+ns7vHz9/n8AAMGCQwQ" +
+	"ExYZHB4hJCYpKy0wMjQ2OTs9P0JERkhKTE5QUlRVV1hZWlpaWw=="
+)
+const SHIFT_TIME := 0.17
 const RIVALS := 3
 const GLASS := ["", "crack", "web", "laminate", "shower"]
 const NOTES := [329.63, 493.88, 523.25, 659.26, 830.61, 987.77, 1318.51]
@@ -23,12 +140,7 @@ var _effects_level := 1.0
 var _muted := false
 var _paused := false
 var _unfocused := false
-var _running := false
-var _gas := false
-var _gear := 0
-var _rival_gears := [0, 0, 0]
-var _cut := 0.0
-var _blip := 0.0
+var _motors := {}
 var _duck := 0.0
 var _blend := 0.0
 var _last_time := -INF
@@ -77,8 +189,14 @@ func _ready() -> void:
 	_effects_bus = _bus("effects", output)
 	set_levels(_engine_level, _effects_level)
 
-	for key: String in ["engine", "intake", "wind", "road", "tyre", "kerb", "scrape", "turbo"]:
+	for key: String in ["wind", "road", "tyre", "kerb", "scrape", "turbo", "ambience", "gravel"]:
 		_bank[key] = _synthesize(key, 1.0, true)
+	for model: String in PROFILES:
+		_bank[model + "_engine"] = _pressure_wave(PROFILES[model], false)
+		_bank[model + "_intake"] = _pressure_wave(PROFILES[model], true)
+	_bank.engine = _bank.zr27_engine
+	_bank.intake = _bank.zr27_intake
+	_bank.acoustic = _acoustic_loop()
 	var durations := {"click": 0.08, "count": 0.30, "go": 0.50, "boost": 0.74, "finish": 1.28, "shift": 0.18}
 	for key: String in durations:
 		_bank[key] = _synthesize(key, durations[key])
@@ -90,13 +208,14 @@ func _ready() -> void:
 	_bank.laminate = _glass(13, 0.35)
 	_bank.shower = _glass(42, 0.79, true)
 
-	for key: String in ["engine", "intake", "shift"]:
+	for key: String in ["engine", "intake", "shift", "acoustic"]:
 		_player(key, _engine_bus)
-	for key: String in ["wind", "road", "tyre", "turbo"] + CUES.keys():
+	for key: String in ["wind", "road", "tyre", "turbo", "ambience"] + CUES.keys():
 		_player(key, _effects_bus)
 	var side := _bus("edge", _effects_bus, true)
 	_player("kerb", side)
 	_player("scrape", side)
+	_player("gravel", side)
 	for key: String in ["hit", "near_hit"]:
 		_player(key, _bus(key, _effects_bus, true), "car")
 	for slot in RIVALS + 1:
@@ -104,10 +223,13 @@ func _ready() -> void:
 		_player(key, _bus(key, _effects_bus, true), "crack")
 	for i in RIVALS:
 		var key := "rival%d" % i
-		_player(key, _bus(key, _engine_bus, true), "engine")
+		var motor := _bus(key, _engine_bus, true)
+		_player(key, motor, "engine")
+		_player(key + "_intake", motor, "intake")
 		var wheels := _bus(key + "_fx", _effects_bus, true)
 		_player(key + "_tyre", wheels, "tyre")
 		_player(key + "_scrape", wheels, "scrape")
+		_player(key + "_rush", wheels, "wind")
 
 
 func _exit_tree() -> void:
@@ -148,6 +270,57 @@ func _wav(samples: PackedFloat32Array, loop := false, wide := false) -> AudioStr
 	return wav
 
 
+# 720-degree profile sampled at 3000 RPM = 25 cycles/sec. Both streams
+# are precomputed, never regenerated on a frame. An exact cycle boundary
+# keeps the loop continuous at any mixer pitch.
+func _pressure_wave(spec: Dictionary, intake: bool) -> AudioStreamWAV:
+	var table := PackedFloat32Array()
+	table.resize(512)
+	var n: int = spec.pulses.size()
+	for j in table.size():
+		var phase := float(j) / table.size()
+		var pressure: float = spec.bassy * sin(TAU * 2.0 * phase)
+		for i in n:
+			var age: float = phase - float(i) / n - spec.phase[i]
+			var d := fposmod(age, 1.0) * n / 4.0
+			var attack := 1.0 - exp(-d * 430.0)
+			var pulse := attack * (exp(-d*160.0) - .54*exp(-d*42.0)) if intake else attack * (exp(-d*60.0) - .38*exp(-d*13.0))
+			pressure += spec.pulses[i] * pulse
+		if intake:
+			pressure += .08*sin(TAU*n*2*phase) + .045*sin(TAU*n*3*phase)
+		table[j] = pressure
+	var samples := PackedFloat32Array()
+	# Exact periodic samples at 25 cycles/sec; 5 cycles = 4410 samples.
+	samples.resize(4410)
+	var mean := 0.0
+	for sample in table:
+		mean += sample / table.size()
+	for i in samples.size():
+		var pos := float(i)*5.0/samples.size()*table.size()
+		var j := int(pos)
+		samples[i] = lerpf(table[j % 512],table[(j+1) % 512],fmod(pos,1.0)) - mean
+	var wav := _wav(samples)
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = samples.size()
+	return wav
+
+
+func _acoustic_loop() -> AudioStreamWAV:
+	var src := Marshalls.base64_to_raw(ACOUSTIC_PCM)
+	var data := PackedByteArray()
+	data.resize(src.size()*2)
+	for i in src.size():
+		var sample: int = src[i] if src[i] < 128 else src[i] - 256
+		data.encode_s16(i*2, sample*256)
+	var wav := AudioStreamWAV.new()
+	wav.mix_rate = 11025
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.data = data
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_end = src.size()
+	return wav
+
+
 func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 	var samples := PackedFloat32Array()
 	samples.resize(int(RATE * duration) + (LOOP_FADE if loop else 0))
@@ -164,24 +337,16 @@ func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 		air = lerpf(air, noise, 0.62)
 		var sample := 0.0
 		match key:
-			"engine", "intake":
-				# Firing order at 3000 rpm. Half and quarter orders give each of
-				# the four pressure pulses a slightly different shape and weight.
-				var p := TAU * 100.0 * t + 0.12 * sin(TAU * 7.0 * t) + 0.06 * sin(TAU * 13.0 * t)
-				var pulse := 0.9 + 0.18 * sin(p * 0.5) + 0.12 * cos(p * 0.25)
-				if key == "engine":
-					sample = sin(p) + 0.52 * sin(2.0 * p - 0.8) + 0.29 * sin(3.0 * p + 0.5)
-					sample += 0.26 * sin(0.5 * p) + 0.18 * sin(1.5 * p) + 0.18 * sin(5.0 * p)
-					sample = tanh(sample * pulse + 0.55 * bass)
-				else:
-					sample = 0.36 * sin(4.0 * p) + 0.24 * sin(6.0 * p) + 0.19 * sin(9.0 * p)
-					sample += 0.16 * sin(7.5 * p + 0.6) + 0.8 * (mid - bass)
-					sample *= pulse * (0.76 + 0.35 * cos(p))
 			"road":
 				sample = 1.9 * bass + 0.38 * mid + 0.12 * air
 				sample *= 0.93 + 0.13 * sin(TAU * 13.0 * t) + 0.08 * sin(TAU * 37.0 * t)
 			"wind":
 				sample = (mid - bass + 0.24 * air) * (0.88 + 0.12 * sin(TAU * 3.0 * t))
+			"ambience":
+				# Low, diffuse urban atmosphere independent of RPM.
+				sample = (1.8*bass+.32*mid) * (.85+.15*sin(TAU*1.5*t))
+			"gravel":
+				sample = (mid-bass+.38*air) * (.55+.45*pow(absf(sin(TAU*37*t)),4))
 			"turbo":
 				sample = air - mid + 0.10 * sin(TAU * 1820.0 * t + 0.7 * sin(TAU * 14.0 * t))
 			"tyre":
@@ -212,7 +377,7 @@ func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 			if key != "finish":
 				sample *= exp(-4.4 * t / duration)
 		samples[i] = sample
-	return _wav(samples, loop, key == "road" or key == "wind")
+	return _wav(samples, loop, key in ["road", "wind", "ambience"])
 
 
 func _crash_key(wall: bool, severe: bool) -> String:
@@ -312,10 +477,10 @@ func event(name: String) -> void:
 		_play(name, CUES[name])
 
 
-func _gear_for(speed: float, current: int) -> int:
-	while current < GEARS.size() - 1 and speed >= GEARS[current]:
+func _gear_for(speed: float, current: int, gears: Array = GEARS) -> int:
+	while current < gears.size() - 1 and speed >= gears[current]:
 		current += 1
-	while current > 0 and speed < GEARS[current - 1] - 10.0:
+	while current > 0 and speed < gears[current - 1] - 10.0:
 		current -= 1
 	return current
 
@@ -424,35 +589,77 @@ func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> voi
 
 
 func _slip(car: Dictionary) -> float:
-	var skid := maxf(float(car.drift), minf(1.0, absf(car.get("yawKick", 0.0)) * 3.0))
-	if car.has("cityX"):
-		skid = maxf(skid,minf(1.0,absf(car.get("vx",0.0))/maxf(2.0,car.v)*2.2))
-	return maxf(skid, 0.52 if car.get("brake", false) else 0.0) * smoothstep(1.5, 18.0, car.v)
+	var lateral := atan2(absf(car.get("vx",0.0)),maxf(2.0,car.v))
+	var skid := maxf(smoothstep(.06,.34,lateral),.85 if car.drift else 0.0)
+	skid = maxf(skid,.28 if car.get("brake",false) else 0.0)
+	skid = maxf(skid,clampf(absf(car.get("yawKick",0.0))*2.5,0.0,1.0))
+	return skid * clampf(car.v*3.6/65.0,0.0,1.0)
 
 
-func _engine_ratio(car: Dictionary) -> float:
-	# Procedural loop, model-specific firing cadence; no original car recordings.
-	match car.get("model","zr27"):
-		"m3": return 1.5
-		"mustang": return 2.0
-	return 1.0
+# Engine speed follows driveline gear ratio, with clutch-slip launch, load
+# interruption on upshift and a brief rev-match on downshift.
+func _motor(key: String, car: Dictionary, speed: float, level: float, doppler: float, dt: float, local: bool) -> void:
+	var model: String = car.get("model","zr27")
+	if not PROFILES.has(model):
+		model = "zr27"
+	var spec: Dictionary = PROFILES[model]
+	var intake_key := "intake" if local else key + "_intake"
+	if not _motors.has(key) or _motors[key].model != model:
+		_motors[key] = {"model":model,"gear":0,"rpm":spec.idle,"load":.16,"shift":0.0,"down":false,"gas":false,"lift":0.0,"started":false}
+		for layer: Array in [[key,"_engine"],[intake_key,"_intake"]]:
+			_voices[layer[0]].stop()
+			_voices[layer[0]].stream = _bank[model+layer[1]]
+	var state: Dictionary = _motors[key]
+	var old: int = state.gear
+	var reversing: bool = car.get("reverse",false)
+	var gas: bool = (car.get("gas",false) or car.boost) and not car.get("brake",false)
+	state.gear = 0 if reversing else _gear_for(speed,old,spec.gears)
+	state.shift = maxf(0.0,state.shift-dt)
+	if state.started and old != state.gear:
+		state.shift = SHIFT_TIME
+		state.down = old > state.gear
+		if local and gas and not state.down:
+			_play("shift",.16,.92+.035*state.gear)
+	if state.started and state.gas and not gas and state.rpm > spec.idle+1500 and model == "golf":
+		state.lift = 1.0
+	state.gas = gas
+	state.lift = maxf(0.0,state.lift-dt*4.8)
+	var shifting: bool = state.shift > 0.0
+	var target_load := .05 if car.get("stun",0.0)>0 else .08 if shifting and not state.down else .10 if car.get("brake",false) else 1.12 if car.boost else 1.0 if gas else .20
+	var launch := 1100.0*target_load*(1.0-smoothstep(0.0,24.0,speed))
+	var coupled: float = spec.red*speed/(38.0 if reversing else spec.gears[state.gear])
+	var target_rpm := clampf(maxf(spec.idle+launch,coupled)+(240.0 if car.drift else 0.0)+(420.0*state.shift/SHIFT_TIME if shifting and state.down else 0.0),spec.idle,3900.0 if reversing else spec.red*1.025)
+	state.rpm = lerpf(state.rpm,target_rpm,1.0-exp(-dt/(.055 if shifting and not state.down else .11))) if state.started else target_rpm
+	state.load = lerpf(state.load,target_load,1.0-exp(-dt/.07)) if state.started else target_load
+	state.started = true
+	var rev := clampf((state.rpm-spec.idle)/(spec.red-spec.idle),0.0,1.0)
+	var load_factor: float = state.load
+	var pitch: float = state.rpm/3000.0*doppler*(1.0 if local else .93+posmod(car.slot*3,7)*.024)
+	_mix(key,pitch,level*(.09+.071*rev+.12*load_factor))
+	_mix(intake_key,pitch,level*(.019+.08*load_factor)*(.38+.62*rev))
+	if local:
+		_mix("acoustic",.47+rev*1.42,level*(.029+.022*load_factor*(1.0-.45*rev)))
+		_mix("turbo",.73+.55*speed/250.0,.18 if car.boost else .07*load_factor*rev+.10*state.lift if model=="golf" else 0.0)
 
 
-func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2) -> void:
+func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2, dt: float) -> void:
 	var key := "rival%d" % index
 	var pan := lerpf(_pan[key].pan, _pan_for(offset), _blend)
 	_pan[key].pan = pan
 	_pan[key + "_fx"].pan = pan
-	var speed := clampf(car.v * 3.6, 0.0, 260.0)
-	_rival_gears[index] = _gear_for(speed, _rival_gears[index])
-	var rev: float = speed / GEARS[_rival_gears[index]]
-	var load_factor := 1.2 if car.boost else (1.0 if car.get("gas", false) else 0.27)
-	var gain := _falloff(offset.length()) * (1.0 - _duck)
+	var speed := clampf(car.v * 3.6, 0.0, 300.0)
+	var gain := .54 * _falloff(offset.length()) * (1.0 - _duck)
 	var doppler := _doppler(offset, car, me)
-	var pitch: float = (0.32 + 1.69 * rev + 0.12 * load_factor) * (0.91 + car.slot * 0.06)
-	_mix(key, pitch * doppler * _engine_ratio(car), gain * (0.065 + 0.07 * rev + 0.085 * load_factor))
-	_mix(key + "_tyre", doppler * (0.81 + speed * 0.0012), gain * 0.17 * _slip(car))
-	_mix(key + "_scrape", doppler * (0.70 + speed * 0.002), gain * 0.24 * car.get("grind", 0.0))
+	_motor(key,car,speed,gain,doppler,dt,false)
+	_mix(key + "_tyre",doppler*(.81+speed*.0012),gain*.25*_slip(car))
+	_mix(key + "_scrape",doppler*(.70+speed*.002),gain*.24*car.get("grind",0.0))
+	# Transparent pass-by bed, tied to separation and actual relative speed.
+	var relative: float = me.v-car.v
+	if car.has("cityX") and me.has("cityX"):
+		var world := Vector2(me.get("worldVX",0.0)-car.get("worldVX",0.0),me.get("worldVZ",0.0)-car.get("worldVZ",0.0))
+		relative = _listener_space(world,me.heading).y
+	var near := clampf(1.0-absf(offset.y)/17.0,0.0,1.0)
+	_mix(key+"_rush",.65+.35*clampf(absf(relative)/24.0,0.0,1.0),gain*.36*near*near*clampf(absf(relative)/24.0,0.0,1.0))
 
 
 func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy := true) -> void:
@@ -475,36 +682,17 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy 
 	var s := fposmod(me.s, maxf(length,1.0)) if legacy else 0.0
 	var gallery := smoothstep(765.0, 779.0, s) * (1.0 - smoothstep(926.0, 940.0, s)) if legacy else 0.0
 	_tunnel.wet = lerpf(_tunnel.wet, 0.40 * gallery, _blend)
-	var speed := clampf(me.v * 3.6, 0.0, 260.0)
-	var gas: bool = me.get("gas", false) or me.boost
-	var previous := _gear
-	_gear = _gear_for(speed, _gear)
-	_cut = maxf(0.0, _cut - dt)
-	_blip = maxf(0.0, _blip - dt)
-	if _running and _gear > previous:
-		_cut = SHIFT_TIME
-		if gas:
-			_play("shift", 0.25, 0.90 + 0.04 * _gear)
-	elif _running and _gear < previous:
-		_blip = 0.13
-	if _running and _gas and not gas and me.v > 22.0 and not _voices.shift.playing:
-		_play("shift", 0.16, 1.30)
-	_running = true
-	_gas = gas
-
-	var rev: float = speed / GEARS[_gear]
-	var load_factor := 1.22 if me.boost else (1.0 if gas else 0.17)
-	if _cut > 0.0 or me.get("stun", 0.0) > 0.0:
-		load_factor = 0.07
-	var pitch := 0.31 + 1.69 * rev + 0.14 * load_factor + 1.1 * _blip + (0.12 if me.drift else 0.0)
-	var body := 1.0 - _duck
-	_mix("engine", pitch * _engine_ratio(me), body * (0.105 + 0.085 * rev + 0.13 * load_factor))
-	_mix("intake", pitch * sqrt(_engine_ratio(me)), body * (0.035 + 0.16 * load_factor) * (0.55 + 0.71 * rev))
-	var roll := speed / 250.0
-	_mix("wind", 0.73 + 0.54 * roll, body * (0.24 * pow(roll, 1.6) + (0.07 if me.boost else 0.0)))
-	_mix("road", 0.51 + 0.98 * roll, body * 0.22 * sqrt(roll))
-	_mix("turbo", 0.73 + 0.55 * roll, 0.18 if me.boost else 0.0)
-	_mix("tyre", (0.86 if me.drift else 0.68) + 0.39 * roll, 0.28 * _slip(me))
+	var speed := clampf(me.v * 3.6,0.0,300.0)
+	var body := 1.0-_duck
+	_motor("engine",me,speed,body,1.0,dt,true)
+	var roll := speed/250.0
+	var shoulder := clampf(me.get("roadShoulder",0.0),0.0,1.0) if not legacy else smoothstep(6.88,7.48,absf(me.x))
+	var rolling := clampf(speed/65.0,0.0,1.0)
+	_mix("wind",.73+.54*roll,body*(.24*pow(roll,1.6)+(.07 if me.boost else 0.0)))
+	_mix("road",.51+.98*roll+.14*shoulder,body*(.18+.045*shoulder)*sqrt(roll))
+	_mix("tyre",(.86 if me.drift else .68)+.39*roll,.34*_slip(me))
+	_mix("ambience",1.0,.035*(1.0-.60*roll) if not legacy else 0.0)
+	_mix("gravel",.68+.55*roll,body*.20*rolling*shoulder if not legacy else 0.0)
 	var side := signf(me.x)
 	if not legacy:
 		var hit: Variant = me.get("impact")
@@ -526,23 +714,20 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy 
 		var index := posmod(car.slot - me.slot, RIVALS + 1) - 1
 		if index >= 0:
 			audible |= 1 << index
-			_rival(index, car, me, offset)
+			_rival(index, car, me, offset, dt)
 	for i in RIVALS:
 		if audible & (1 << i) == 0:
 			var key := "rival%d" % i
 			_mix(key, 1.0, 0.0)
+			_mix(key + "_intake",1.0,0.0)
+			_mix(key + "_rush",1.0,0.0)
 			_mix(key + "_tyre", 1.0, 0.0)
 			_mix(key + "_scrape", 1.0, 0.0)
 
 
 func stop_engine() -> void:
-	_running = false
-	_gas = false
-	_cut = 0.0
-	_blip = 0.0
+	_motors.clear()
 	_duck = 0.0
-	_gear = 0
-	_rival_gears.fill(0)
 	_tunnel.wet = 0.0
 	for key: String in _voices:
 		if key != "click" and key != "finish":

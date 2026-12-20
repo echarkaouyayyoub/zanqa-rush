@@ -1,4 +1,26 @@
 // The only playable activity: a city race A → B → A, using any connected street.
+// The shared world is X east / Z south; heading is positive towards west.
+// A heading-up map rotates by +heading, so the forward vector is always up.
+globalThis.CityNavigation = (() => {
+  const offset = (dx,dz,heading=0) => [
+    Math.cos(heading)*dx-Math.sin(heading)*dz,
+    Math.sin(heading)*dx+Math.cos(heading)*dz
+  ];
+  const angle = (dx,dz,heading) => {
+    const [right,down]=offset(dx,dz,heading);
+    return Math.atan2(right,-down);
+  };
+  // Intersect the ray from the car with the inset map rectangle; independent
+  // clamping of X/Y would give a misleading bearing for a diagonal target.
+  const edge = (p,origin,w,h,margin) => {
+    const dx=p[0]-origin[0],dz=p[1]-origin[1];
+    const tx=dx>0?(w-margin-origin[0])/dx:dx<0?(margin-origin[0])/dx:Infinity;
+    const tz=dz>0?(h-margin-origin[1])/dz:dz<0?(margin-origin[1])/dz:Infinity;
+    const t=Math.max(0,Math.min(1,tx,tz));
+    return [origin[0]+dx*t,origin[1]+dz*t];
+  };
+  return {offset,angle,edge};
+})();
 (() => {
   'use strict';
   const $=id=>document.getElementById(id);
@@ -17,7 +39,8 @@
   const keys=new Set(),held=new Map();
   const player=()=>race?.cars.find(c=>c.id==='me')??race?.cars[0];
   const order=()=>City.rank?City.rank(net,race):race.cars.slice().sort((a,b)=>(a.finish??Infinity)-(b.finish??Infinity));
-  const recordKey=()=>['best',net.data.id,race.city.from,race.city.to,model].join('-');
+  // New physics/road widths are not directly comparable to 0.8 records.
+  const recordKey=()=>['best09',net.data.id,race.city.from,race.city.to,model].join('-');
   function alertUser(message){set('alert',message);show('alert',true);clearTimeout(toastTimer);toastTimer=setTimeout(()=>show('alert',false),3500);}
   function navigate(next){
     screen=next;show('home',next==='home');show('toolbar',next==='home');
@@ -69,7 +92,7 @@
   const bindings={ArrowLeft:'left',KeyA:'left',KeyQ:'left',ArrowRight:'right',KeyD:'right',ArrowUp:'gas',KeyW:'gas',KeyZ:'gas',ArrowDown:'brake',KeyS:'brake',ShiftLeft:'nitro',ShiftRight:'nitro',KeyN:'nitro',Space:'drift'};
   function input(){const down=k=>keys.has(k)||[...held.values()].includes(k);return {gas:down('gas'),brake:down('brake'),nitro:down('nitro'),drift:down('drift'),steer:Number(down('right'))-Number(down('left'))};}
   function toggleMap(open=!overview){
-    overview=open;lastMapTick=-Infinity;$('mapPanel').classList.toggle('overview',open);$('mapToggle').setAttribute('aria-pressed',String(open));set('mapToggle',open?'M · Fermer':'M · Carte');set('mapLabel',open?'RÉSEAU ROUTIER':'RUES À PROXIMITÉ');
+    overview=open;lastMapTick=-Infinity;$('mapPanel').classList.toggle('overview',open);$('mapToggle').setAttribute('aria-pressed',String(open));set('mapToggle',open?'M · Fermer':'M · Carte');set('mapLabel',open?'RÉSEAU ROUTIER':'CAP DU PILOTE');
   }
   $('mapToggle').onclick=()=>{toggleMap();$('mapToggle').blur();};
   addEventListener('keydown',e=>{
@@ -94,7 +117,8 @@
   let fullMap=null,lastMapTick=-Infinity;
   function mapTransform(me,full){
     const b=net.bounds,w=b[2]-b[0],h=b[3]-b[1],cx=full?(b[0]+b[2])/2:me.cityX,cz=full?(b[1]+b[3])/2:me.cityZ,k=full?(SZ-44)/Math.max(w,h):SZ/475;
-    return {cx,cz,k,at:(x,z)=>[SZ/2+(x-cx)*k,SZ/2+(z-cz)*k]};
+    const heading=full?0:me.heading;
+    return {cx,cz,k,heading,at:(x,z)=>CityNavigation.offset(x-cx,z-cz,heading).map(v=>SZ/2+v*k)};
   }
   function background(g,transform,full){
     const {cx,cz,k,at}=transform;g.fillStyle='#102333';g.fillRect(0,0,SZ,SZ);
@@ -103,7 +127,7 @@
     if(Array.isArray(land)&&land.length){g.fillStyle='#23343d';for(const poly of land){if(!Array.isArray(poly)||!Array.isArray(poly[0]))continue;g.beginPath();poly.forEach(p=>g.lineTo(...at(p[0],p[1])));g.closePath();g.fill();}}
     const roads=full?net.roads:City.roadsNear(net,cx,cz,360);
     const list=Array.from(roads);
-    for(let kind=0;kind<3;kind++){g.beginPath();for(const r of list){if(r.kind!==kind)continue;g.moveTo(...at(r.a[0],r.a[1]));g.lineTo(...at(r.b[0],r.b[1]));}g.strokeStyle=roadColors[kind];g.lineWidth=full?roadsWidths[kind]*.72:roadsWidths[kind]*1.23;g.lineCap='round';g.stroke();}
+    for(let kind=0;kind<3;kind++){g.beginPath();for(const r of list){if(r.kind!==kind)continue;g.moveTo(...at(r.a[0],r.a[1]));g.lineTo(...at(r.b[0],r.b[1]));}g.strokeStyle=roadColors[kind];g.lineWidth=full?roadsWidths[kind]*.72:[6.6,10.8,14][kind]*k;g.lineCap='round';g.stroke();}
   }
   function minimap(me){
     if(!net)return;const tr=mapTransform(me,overview),{at}=tr;map.clearRect(0,0,SZ,SZ);
@@ -111,15 +135,24 @@
       if(!fullMap){fullMap=document.createElement('canvas');fullMap.width=fullMap.height=SZ;background(fullMap.getContext('2d'),tr,true);}
       map.drawImage(fullMap,0,0);
     }else background(map,tr,false);
-    const active=me.cityPassed??race.city.passed;
+    const active=me.cityPassed??race.city.passed,here=at(me.cityX,me.cityZ);
     const mark=(index,name,on)=>{
       const [x,z]=net.nodes[index],p=at(x,z);if(!on&&!overview&&(p[0]<12||p[0]>SZ-12||p[1]<12||p[1]>SZ-12))return;
-      const edge=p.map(n=>Sim.clamp(n,26,SZ-26));map.beginPath();map.arc(...edge,on?22:16,0,Math.PI*2);map.fillStyle=on?'#dcff31':'#51ffe6';map.fill();map.lineWidth=4;map.strokeStyle='#081829';map.stroke();map.fillStyle='#0c1724';map.font='bold 21px Arial';map.textAlign='center';map.textBaseline='middle';map.fillText(name,...edge);
+      const edge=overview?p:CityNavigation.edge(p,here,SZ,SZ,26);
+      if(on&&(Math.abs(edge[0]-p[0])>.1||Math.abs(edge[1]-p[1])>.1)){
+        const dx=p[0]-here[0],dy=p[1]-here[1],l=Math.hypot(dx,dy)||1;
+        map.beginPath();map.moveTo(edge[0]-dx/l*40,edge[1]-dy/l*40);map.lineTo(edge[0],edge[1]);map.strokeStyle='#dcff31';map.lineWidth=5;map.stroke();
+      }
+      map.beginPath();map.arc(...edge,on?22:16,0,Math.PI*2);map.fillStyle=on?'#dcff31':'#51ffe6';map.fill();map.lineWidth=4;map.strokeStyle='#081829';map.stroke();map.fillStyle='#0c1724';map.font='bold 21px Arial';map.textAlign='center';map.textBaseline='middle';map.fillText(name,...edge);
     };
     mark(race.city.from,'A',active);mark(race.city.to,'B',!active);
     for(const c of race.cars){if(c===me)continue;const p=at(c.cityX,c.cityZ);if(p.some(n=>n<0||n>SZ))continue;map.beginPath();map.arc(...p,9,0,Math.PI*2);map.fillStyle=c.color;map.fill();map.strokeStyle='#081829';map.lineWidth=3;map.stroke();}
-    const p=at(me.cityX,me.cityZ);map.save();map.translate(...p);map.rotate(-me.heading);map.beginPath();map.moveTo(0,-19);map.lineTo(12,13);map.lineTo(0,7);map.lineTo(-12,13);map.closePath();map.fillStyle='#fff';map.fill();map.lineWidth=3;map.strokeStyle='#071729';map.stroke();map.restore();
-    map.fillStyle='#b6c6d3';map.font='14px Arial';map.textAlign='right';map.fillText('N ↑',SZ-14,20);
+    const p=at(me.cityX,me.cityZ);map.save();map.translate(...p);map.rotate(tr.heading-me.heading);map.beginPath();map.moveTo(0,-19);map.lineTo(12,13);map.lineTo(0,7);map.lineTo(-12,13);map.closePath();map.fillStyle='#fff';map.fill();map.lineWidth=3;map.strokeStyle='#071729';map.stroke();map.restore();
+    // Compass remains geographically truthful in both modes; the local map
+    // rotates with the car while the full-city overview stays north-up.
+    map.save();map.translate(SZ-32,32);map.beginPath();map.arc(0,0,24,0,Math.PI*2);map.fillStyle='#081829d9';map.fill();
+    map.rotate(tr.heading);map.beginPath();map.moveTo(0,-17);map.lineTo(7,5);map.lineTo(0,1);map.lineTo(-7,5);map.closePath();map.fillStyle='#e2eff5';map.fill();map.restore();
+    map.fillStyle='#d4e4ee';map.font='bold 14px Arial';map.textAlign='center';map.fillText('N',SZ-32,44);
   }
   function hud(me){
     const time=race.time,city=race.city;
@@ -131,7 +164,7 @@
     const dest=City.target(net,city,me),dx=dest[0]-me.cityX,dz=dest[1]-me.cityZ,d=Math.hypot(dx,dz);
     set('rank',(order().indexOf(me)+1)+'/'+race.cars.length);set('lap',done?'RETOUR · 2/2':'ALLER · 1/2');set('sector',done?'Revenir au départ':'Rejoindre le point B');
     set('destination',done?'ARRIVÉE · A':'BALISE · B');set('targetDistance',fmtDistance(d));
-    const desired=Math.atan2(-dx,-dz);$('bearing').style.transform='rotate('+(me.heading-desired)+'rad)';
+    $('bearing').style.transform='rotate('+CityNavigation.angle(dx,dz,me.heading)+'rad)';
     const heavy=me.impact?.power>=.7&&time-me.impact.at<.65;set('message',heavy?'CHOC VIOLENT':time<until?flash:me.reverse?'MARCHE ARRIÈRE':me.boost?'NITRO':me.drift?'DÉRAPAGE':'');$('message').classList.toggle('heavy',heavy);
     set('clock',format(time));set('speed',Math.round(me.v*3.6));set('charge','NITRO  '+Math.floor(me.charge)+' %');$('bar').style.transform='scaleX('+me.charge/100+')';show('keys',time<7);
     if(time<lastMapTick||time-lastMapTick>=.083){minimap(me);lastMapTick=time;}

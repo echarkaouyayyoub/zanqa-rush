@@ -91,10 +91,10 @@ test('vehicle profiles, continuous world velocity and load transfer give plausib
   turn.time=0;
   for(let i=0;i<100;i++)City.step(straight,turn,{gas:true,steer:.16},dt);
   const c=turn.cars[0];
-  assert.ok(Math.abs(c.cityX-1.1879442984)<.003);
-  assert.ok(Math.abs(c.cityZ+9.0580429381)<.003);
-  assert.ok(Math.abs(c.heading+.2574320403)<.0001);
-  assert.ok(c.steerAngle>.05&&c.roll>.005);
+  assert.ok(Math.abs(c.cityX-1.1157182261)<.003);
+  assert.ok(Math.abs(c.cityZ+9.0739537457)<.003);
+  assert.ok(Math.abs(c.heading+.2153529239)<.0001);
+  assert.ok(c.steerAngle>.025&&c.roll>.004);
   assert.ok(City.onRoad(straight,7.2,-100));
   assert.ok(City.footprint(straight,c,7.2,-100,0).gap<0);
 });
@@ -115,4 +115,72 @@ test('full real city supports three opponents with ranked independent A–B–A 
   for(const c of r.cars.slice(1))assert.ok(c.cityPassed&&c.finish!==null);
   const results=City.rank(n,r);
   assert.equal(results.length,4);assert.ok(results.every((c,i)=>i===0||c.finish>=results[i-1].finish));
+});
+
+test('rivals do not stall when both reverse at a real junction',()=>{
+  const n=City.network,r=City.create(n,Sim.colors[0],()=>.42,'m3',3,{from:32288,to:12760});
+  r.time=0;r.cars[0].finish=0;
+  for(let i=0;i<36000&&!r.cars.every(c=>c.finish!==null);i++){
+    City.step(n,r,{},1/60);r.cityGrace=0;
+  }
+  for(const c of r.cars.slice(1))assert.ok(c.cityPassed&&c.finish!==null,'all rivals escape junctions');
+});
+
+test('speed-aware rack and tyre acceleration cap reduce yaw at highway speed without steering inversion',()=>{
+  const n=City.prepare({nodes:[[0,0],[0,-5000],[0,5000]],edges:[[0,1,150,2],[0,2,150,2]]});
+  const peaks=[];
+  for(const speed of [100/3.6,45,60]){
+    const r=City.create(n,Sim.colors[0],()=>0,'m3',0,{from:0,to:1}),c=r.cars[0];
+    r.time=0;Object.assign(c,{v:speed,worldVX:0,worldVZ:-speed});
+    let yaw=0;
+    for(let i=0;i<90;i++){
+      const v=Math.hypot(c.worldVX,c.worldVZ);
+      City.step(n,r,{steer:i<30?1:0},1/60);
+      yaw=Math.max(yaw,Math.abs(c.yawRate));
+      assert.ok(Math.abs(c.yawRate)*v<=Sim.models.m3.grip*.85+1e-5);
+    }
+    assert.ok(c.cityX>0&&c.heading<0,'right key turns right on north-up map');
+    assert.ok(Math.abs(c.yawRate)<.001&&Math.abs(c.steerAngle)<.001);
+    assert.equal(c.hit,0);
+    peaks.push(yaw*180/Math.PI);
+  }
+  assert.ok(peaks[0]<20&&peaks[2]<9&&peaks[2]<peaks[0]*.5,peaks.join(','));
+});
+
+test('wide cartographic roads expose a traversable shoulder and permit collision-free overtaking',()=>{
+  const data={id:'el-jadida-city-fixture',nodes:[[0,0],[0,-1000],[0,1000],[30,0],[30,-1000],[60,0],[60,-1000]],
+    edges:[[0,1,1.9,0],[0,2,1.9,0],[3,4,3.5,1],[5,6,4,2]]};
+  const n=City.prepare(data);
+  assert.deepEqual(n.roads.map(r=>r.sourceHalf),data.edges.map(e=>e[2]));
+  assert.deepEqual(n.roads.map(r=>r.pavedHalf),[2.9,2.9,4.75,6.25]);
+  assert.deepEqual(n.roads.map(r=>r.half),[3.3,3.3,5.4,7]);
+  const r=City.create(n,Sim.colors[0],()=>0,'golf',1,{from:0,to:1});r.time=0;
+  const [leader,bot]=r.cars;
+  Object.assign(leader,{cityX:0,cityZ:-50,v:8,worldVX:0,worldVZ:-8,heading:0});
+  Object.assign(bot,{cityX:0,cityZ:-27,v:15,worldVX:0,worldVZ:-15,heading:0});
+  let passed=false;
+  for(let i=0;i<600;i++){
+    City.step(n,r,{gas:leader.v<8},1/60);
+    assert.ok(City.footprint(n,leader).gap>=-.008&&City.footprint(n,bot).gap>=-.008);
+    if(bot.cityZ<leader.cityZ-8){passed=true;break;}
+  }
+  assert.ok(passed,'AI must safely pass slower player');
+  assert.equal(bot.hit+leader.hit,0);
+  // Motorsport shoulder remains legal at an adapted road edge.
+  const c=City.create(n,Sim.colors[0],()=>0,'golf',0,{from:0,to:1}).cars[0];
+  c.cityX=2.4;c.cityZ=-100;c.heading=0;
+  assert.ok(City.footprint(n,c).gap>=0);
+  assert.ok(City.onRoad(n,3.15,-100));
+  assert.ok(!City.onRoad(n,3.31,-100));
+  c.cityX=2.6;
+  assert.ok(City.footprint(n,c).gap<0);
+  const coasting=[0,2.4].map(cityX=>{
+    const r=City.create(n,Sim.colors[0],()=>0,'golf',0,{from:0,to:1}),car=r.cars[0];
+    r.time=0;Object.assign(car,{cityX,cityZ:-100,heading:0,v:20,worldVX:0,worldVZ:-20});
+    for(let i=0;i<60;i++)City.step(n,r,{},1/60);
+    assert.equal(car.hit,0);
+    return car;
+  });
+  assert.equal(coasting[0].roadShoulder,0);
+  assert.ok(coasting[1].roadShoulder>.1&&coasting[1].v<coasting[0].v-.15);
 });

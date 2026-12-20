@@ -54,13 +54,13 @@ function makeCityWorld(network, upload) {
   const overlaps=(a,b)=>a[0]<=b[2]&&a[2]>=b[0]&&a[1]<=b[3]&&a[3]>=b[1];
   const pointBox=(p,r)=>[p[0]-r,p[1]-r,p[0]+r,p[1]+r];
   for(const [index,e] of network.roads.entries()){
-    const {a,b}=e, half=Math.max(.6,Number(e.half)||2.2),dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
+    const {a,b}=e, half=Math.max(.6,Number(e.half)||2.2),pavedHalf=clamp(Number(e.pavedHalf)||half,.6,half),dx=b[0]-a[0],dz=b[1]-a[1],length=Math.hypot(dx,dz);
     if(length<.04)continue;
     const count=Math.max(1,Math.ceil(length/55)),kind=Number(e.kind)||0;
     const at=t=>[a[0]+dx*t,a[1]+dz*t];
     for(let k=0;k<count;k++){
       const p=at(k/count),q=at((k+1)/count);
-      const r={a:p,b:q,dx:q[0]-p[0],dz:q[1]-p[1],length:length/count,kind,half,index,i:k===0?e.i:-1,j:k===count-1?e.j:-1};
+      const r={a:p,b:q,dx:q[0]-p[0],dz:q[1]-p[1],length:length/count,kind,half,pavedHalf,index,i:k===0?e.i:-1,j:k===count-1?e.j:-1};
       r.box=box([p,q],half);
       roadSegments.push(r);register(grid,r.box,r);
     }
@@ -197,7 +197,7 @@ function makeCityWorld(network, upload) {
     for(const r of query(grid,b)){
       if(!overlaps(b,r.box))continue;
       if(contains(r.a,p)||contains(r.b,p))return true;
-      const min=Math.max(.3,r.half-.045)**2;
+      const min=Math.max(.3,r.half+.012)**2;
       for(let i=0;i<p.length;i++)if(segDist(p[i],p[(i+1)%p.length],r.a,r.b)<min)return true;
     }
     return false;
@@ -235,7 +235,7 @@ function makeCityWorld(network, upload) {
     if(crossesRoad(p,b)){
       for(const r of query(grid,b)){
         if(!overlaps(b,r.box))continue;
-        if(!contains(r.a,p)&&!contains(r.b,p)&&!p.some((a,i)=>segDist(a,p[(i+1)%p.length],r.a,r.b)<(r.half-.045)**2))continue;
+        if(!contains(r.a,p)&&!contains(r.b,p)&&!p.some((a,i)=>segDist(a,p[(i+1)%p.length],r.a,r.b)<(r.half+.012)**2))continue;
         p=clipFootprint(p,r);
         if(p.length<3)break;
         b=box(p);
@@ -253,76 +253,120 @@ function makeCityWorld(network, upload) {
     for(const o of query(occupied,b))if(overlaps(b,o.box))return true;
     return false;
   }
-  // Roads are exact capsules in XZ, joined by the original network nodes.
-  // Using a common world-coordinate material removes seams between strips.
-  // Narrow and arterial surfaces have staggered sub-centimetre elevations so
-  // intersections between different classes never flicker.
-  const roadColors=['#807469','#44474a','#44474a'], asphaltY=[-.006,.008,.008];
-  const joins=new Map();
+  // The render consumes the same effective road envelopes as City.prepare.
+  // The paved lane, forgiving flush shoulder and raised pedestrian sidewalk
+  // are separate surfaces; the shoulder ends precisely at the collision
+  // capsule width. No decorative fence, prop or curb may enter that envelope.
+  const roadColors=['#817569','#454950','#454950'], shoulderColors=['#9e917e','#857e72','#7e7b73'], asphaltY=[.003,.009,.009];
+  const shoulderY=-.005, joins=new Map();
   function join(p,r,q){
-    // Includes subdivision points: all physical segments have rounded joins.
     const key=p[0].toFixed(4)+','+p[1].toFixed(4);
-    const old=joins.get(key);
-    if(!old)joins.set(key,{p,half:r.half,kind:r.kind,dirs:[{q,half:r.half}]});
-    else {old.dirs.push({q,half:r.half});if(r.half>old.half||r.half===old.half&&r.kind>old.kind){old.half=r.half;old.kind=r.kind;}}
+    const old=joins.get(key), entry={q,half:r.half,pavedHalf:r.pavedHalf};
+    if(!old)joins.set(key,{p,half:r.half,pavedHalf:r.pavedHalf,kind:r.kind,dirs:[entry]});
+    else {
+      old.dirs.push(entry);
+      if(r.half>old.half||r.half===old.half&&r.kind>old.kind)old.kind=r.kind;
+      old.half=Math.max(old.half,r.half);old.pavedHalf=Math.max(old.pavedHalf,r.pavedHalf);
+    }
   }
   const ribbon=(m,a,b,c,d,color,kind,y0,y1=y0)=>{
     m.kind=kind;m.quad([a[0],y0,a[1]],[b[0],y1,b[1]],[c[0],y1,c[1]],[d[0],y0,d[1]],color);
   };
-  const edgeProps=[], markersColor='#e3ddcc';
+  // Permit paint alongside collinear consecutive GIS segments. Near a real
+  // crossing or a separate parallel road it still stops before the mouth.
+  function clearPaint(p,r,radius){
+    const parent=network.roads[r.index];
+    for(const q of query(grid,pointBox(p,radius))){
+      if(q.index===r.index||projection(p,q.a,q.b).d>=(q.half+radius)**2)continue;
+      const e=network.roads[q.index],shared=parent.i===e.i||parent.i===e.j?parent.i:parent.j===e.i||parent.j===e.j?parent.j:-1;
+      if(shared>=0&&network.links?.[shared]?.length===2&&Math.abs((r.dx*q.dx+r.dz*q.dz)/(r.length*q.length))>.88)continue;
+      return false;
+    }
+    return true;
+  }
+  const edgeProps=[], markersColor='#e8e3d6';
+  let shoulderTriangles=0, crosswalks=0, roadMarkings=0;
   for(const r of roadSegments){
-    const {a,b,length:L,half:w,kind,index}=r, nx=-r.dz/L,nz=r.dx/L;
+    const {a,b,length:L,half:w,pavedHalf:wp,kind,index}=r, nx=-r.dz/L,nz=r.dx/L;
     const p=(s,t=0)=>[a[0]+r.dx*s/L+nx*t,a[1]+r.dz*s/L+nz*t];
-    const m=group(p(L*.5));
-    const y=asphaltY[kind]??.008;
-    ribbon(m,p(0,-w),p(0,w),p(L,w),p(L,-w),roadColors[kind]||roadColors[1],kind===0?24:1,y);
+    const m=group(p(L*.5)), y=asphaltY[kind]??.009;
+    if(w-wp>.015){
+      // One underlay rather than two disjoint shoulders. Hiding its centre
+      // beneath the pavement saves vertices and eliminates cracks at joins.
+      ribbon(m,p(0,-w),p(0,w),p(L,w),p(L,-w),shoulderColors[kind]||shoulderColors[1],24,shoulderY);
+      shoulderTriangles+=2;
+    }
+    ribbon(m,p(0,-wp),p(0,wp),p(L,wp),p(L,-wp),roadColors[kind]||roadColors[1],kind===0?24:1,y);
     join(a,r,b);join(b,r,a);
 
-    // Road borders consist of pedestrian pavements + modest kerbs; no
-    // fences or race rails. Sample subsegments to leave intersections open.
-    const urban=kind>0&&inhabited(p(L*.5),Math.min(34,L*.37+16));
-    const sidewalk=urban&&w>=2.2, sw=kind===2?1.72:1.2, curb=.15;
+    const urban=kind>0&&inhabited(p(L*.5),Math.min(32,L*.37+16));
+    const sidewalk=urban&&w>=2.2, sw=kind===2?1.72:1.20, curb=.14;
     if(sidewalk){
-      const parts=Math.max(1,Math.ceil(L/2.6));
+      const parts=Math.max(1,Math.ceil(L/3.1));
       for(const side of [-1,1]){
-        let start=-1;
+        let start=-1,walk=0;
         const flush=s=>{
           if(start<0||s-start<.10)return;
-          const e=side*w,c=(w+.18)*side,o=(w+sw+.18)*side;
-          ribbon(m,p(start,e),p(start,c),p(s,c),p(s,e),'#aca18a',27,y,curb);
-          ribbon(m,p(start,c),p(start,o),p(s,o),p(s,c),'#c2b9aa',26,curb);
-          ribbon(m,p(start,o),p(start,o),p(s,o),p(s,o),'#978979',27,curb,groundY);
+          const e=side*w,c=(w+.15)*side,o=(w+walk+.15)*side;
+          ribbon(m,p(start,e),p(start,c),p(s,c),p(s,e),'#a29785',27,shoulderY,curb);
+          if(walk>.06){
+            ribbon(m,p(start,c),p(start,o),p(s,o),p(s,c),'#bfb6a5',26,curb);
+            ribbon(m,p(start,o),p(start,o),p(s,o),p(s,o),'#8b8272',27,curb,groundY);
+          }
         };
         for(let k=0;k<parts;k++){
-          const s=k*L/parts,e=(k+1)*L/parts;
-          const outward=(w+.24)*side,outer=(w+sw*.75)*side;
-          // Keep a walking strip outside the road and entirely outside
-          // the capsule of every intersecting branch (including curves).
-          const okay=[s+.03,(s+e)*.5,Math.max(s+.03,e-.03)].every(t=>clearRoad(p(t,outward),.16,index)&&clearRoad(p(t,outer),.24,index));
-          if(okay&&start<0)start=s;
-          if(!okay&&start>=0){flush(s);start=-1;}
+          const s=k*L/parts,e=(k+1)*L/parts,samples=[s+.028,(s+e)*.5,Math.max(s+.028,e-.028)];
+          const okay=samples.every(t=>clearRoad(p(t,(w+.20)*side),.09,index)&&!blocked(p(t,(w+.22)*side),.15));
+          // In tight mapped streets the walk narrows rather than passing
+          // through a real building facade. Junction mouths stay open.
+          const width=okay?[sw,.72].find(v=>samples.every(t=>clearRoad(p(t,(w+v+.17)*side),.16,index)&&!blocked(p(t,(w+v+.15)*side),.17)))||0:0;
+          if(okay&&(start<0||walk!==width)){
+            if(start>=0)flush(s);
+            start=s;walk=width;
+          }else if(!okay&&start>=0){flush(s);start=-1;}
         }
         if(start>=0)flush(L);
       }
     }
-    if(kind===2&&w>=2.8){
-      const pad=(node)=>node>=0&&(network.links?.[node]?.length||0)>=3?Math.max(4,w*.75):.5;
+    if(kind>0&&wp>=3.3&&L>4.0&&(urban||kind===2)){
+      const pad=node=>node>=0&&(network.links?.[node]?.length||0)>=3?Math.max(4.2,wp*.84):.14;
       const lo=pad(r.i),hi=L-pad(r.j);
-      // Painted dashes avoid junction mouths. Coordinates remain on the
-      // shared centerline and never form a compulsory game trajectory.
-      const phase=Math.abs(Math.round(a[0]+a[1]))%9;
-      for(let s=lo-phase;s<hi;s+=9){
-        const t=Math.max(lo,s),u=Math.min(hi,s+3.4);if(u-t<.4)continue;
-        if(![t,u,(t+u)*.5].every(z=>clearRoad(p(z),.52,index)))continue;
-        ribbon(m,p(t,-.068),p(t,.068),p(u,.068),p(u,-.068),markersColor,25,y+.014);
+      // Segments belonging to the same boulevard share metric paint spacing.
+      // Four lanes are marked only when their width supports 2.8 m lanes.
+      // Narrow paths are unmarked, so the game does not invent race corridors.
+      const offsets=[0];
+      if(kind===2&&wp>=5.6)offsets.push(-wp*.5,wp*.5);
+      const phase=((a[0]*r.dx+a[1]*r.dz)/L%12+12)%12;
+      for(const o of offsets)for(let at=lo-phase;at<hi;at+=12){
+        const t=Math.max(lo,at),u=Math.min(hi,at+3.8);if(u-t<.55)continue;
+        if(![t,u,(t+u)*.5].every(z=>clearPaint(p(z,o),r,.18)))continue;
+        const paintWidth=o===0?.067:.050;
+        ribbon(m,p(t,o-paintWidth),p(t,o+paintWidth),p(u,o+paintWidth),p(u,o-paintWidth),markersColor,25,y+.011);
+        roadMarkings+=2;
       }
-      if(w>=4.5)for(const side of [-1,1]){
-        const x=(w-.26)*side;
-        for(let s=lo;s<hi;s+=3.3){
-          const u=Math.min(hi,s+3.3);
-          if(![s,u,(s+u)*.5].every(t=>clearRoad(p(t,x),.18,index)))continue;
-          ribbon(m,p(s,x-.047),p(s,x+.047),p(u,x+.047),p(u,x-.047),markersColor,25,y+.016);
+      if(kind===2&&wp>=4.5&&hi-lo>1.2)for(const side of [-1,1]){
+        const x=(wp-.21)*side;
+        for(let s=lo;s<hi;s+=17){
+          const u=Math.min(hi,s+17);
+          if(u-s<.45||![s,u,(s+u)*.5].every(t=>clearPaint(p(t,x),r,.10)))continue;
+          ribbon(m,p(s,x-.041),p(s,x+.041),p(u,x+.041),p(u,x-.041),markersColor,25,y+.012);
+          roadMarkings+=2;
         }
+      }
+      // Selected city avenues have zebra crossings painted behind the
+      // intersection, rather than barriers. Their location is decorative
+      // and does not claim the corresponding OSM crossing tag.
+      if(urban&&kind===2&&L>Math.max(16,wp*2.5))for(const end of [0,1]){
+        const node=end?r.j:r.i;
+        if(node<0||(network.links?.[node]?.length||0)<3||(hashNumber(node+':' + index)%7)>1)continue;
+        const inset=Math.max(wp*.95+1.4,6.4),s0=end?L-inset-2.7:inset,s1=s0+2.7;
+        if(s0<.35||s1>L-.35||![s0,s1].every(t=>clearPaint(p(t,0),r,.26)))continue;
+        for(let q=-wp+.27;q<wp-.46;q+=.73){
+          const n=q+.37;if(![q,n].every(v=>clearPaint(p((s0+s1)*.5,v),r,.12)))continue;
+          ribbon(m,p(s0,q),p(s0,n),p(s1,n),p(s1,q),'#e5e0d4',25,y+.013);
+          roadMarkings+=2;
+        }
+        crosswalks++;
       }
     }
     if(kind>0&&L>=18){
@@ -333,31 +377,59 @@ function makeCityWorld(network, upload) {
       }
     }
   }
-  for(const {p,half:w,kind,dirs} of joins.values()){
-    const m=group(p),y=asphaltY[kind]??.008, color=roadColors[kind]||roadColors[1];
-    // A simple bend needs only the missing exterior wedge. This avoids
-    // triangulating hundreds of thousands of hidden full discs at nearly
-    // straight GIS vertices. Terminal and multi-road joins use a full disc.
-    m.kind=kind===0?24:1;
-    let from=0,arc=2*Math.PI;
-    if(dirs.length===2&&Math.abs(dirs[0].half-dirs[1].half)<.005){
-      let a=Math.atan2(dirs[0].q[1]-p[1],dirs[0].q[0]-p[0]),b=Math.atan2(dirs[1].q[1]-p[1],dirs[1].q[0]-p[0]);
-      let angle=(b-a+2*Math.PI)%(2*Math.PI);
-      if(angle>Math.PI){[a,b]=[b,a];angle=2*Math.PI-angle;}
-      from=b+Math.PI*.5;arc=Math.PI-angle;
-      if(arc<=.009)continue;
-    }
-    const n=Math.max(1,Math.ceil(arc/(w>5?Math.PI/8:Math.PI/6)));
-    for(let i=0;i<n;i++){
-      const t=from+i*arc/n,u=from+(i+1)*arc/n;
-      m.tri([p[0],y+.0008,p[1]],[p[0]+Math.cos(u)*w,y+.0008,p[1]+Math.sin(u)*w],[p[0]+Math.cos(t)*w,y+.0008,p[1]+Math.sin(t)*w],color);
-    }
+  for(const {p,half:w,pavedHalf:wp,kind,dirs} of joins.values()){
+    const m=group(p),y=asphaltY[kind]??.009,color=roadColors[kind]||roadColors[1];
+    // Triangulate only the part of the endpoint disk not already covered
+    // by incident road rectangles. Each rectangle covers a computable
+    // interval on the circumference, including short segments. This is
+    // equivalent to the union of road capsules, while avoiding thousands
+    // of redundant full discs at junctions and doubled shoulder surfaces.
+    const cap=(radius,h,col,k,widthKey)=>{
+      const tau=2*Math.PI,intervals=[];
+      function interval(a,b){
+        if(b-a<=1e-8)return;
+        const start=(a%tau+tau)%tau,end=start+b-a;
+        intervals.push([start,Math.min(tau,end)]);
+        if(end>tau)intervals.push([0,end-tau]);
+      }
+      for(const dir of dirs){
+        const l=Math.hypot(dir.q[0]-p[0],dir.q[1]-p[1]),angle=Math.atan2(dir.q[1]-p[1],dir.q[0]-p[0]);
+        const near=Math.acos(Math.min(1,l/radius)),far=Math.asin(Math.min(1,dir[widthKey]/radius));
+        if(near<=far){interval(angle-far,angle-near);interval(angle+near,angle+far);}
+      }
+      intervals.sort((a,b)=>a[0]-b[0]);
+      let start=0,count=0;
+      m.kind=k;
+      // 0.10 m maximum sag at the collision edge; the vehicle footprint
+      // has its own clearance and the ground remains flush below this rim.
+      const maxStep=2*Math.acos(Math.max(-1,1-.10/radius));
+      const wedge=(a,b)=>{
+        if(b-a<.004)return;
+        const n=Math.max(1,Math.ceil((b-a)/maxStep));
+        for(let i=0;i<n;i++){
+          const t=a+i*(b-a)/n,u=a+(i+1)*(b-a)/n;
+          m.tri([p[0],h,p[1]],[p[0]+Math.cos(u)*radius,h,p[1]+Math.sin(u)*radius],[p[0]+Math.cos(t)*radius,h,p[1]+Math.sin(t)*radius],col);
+        }
+        count+=n;
+      };
+      for(const [a,b] of intervals){
+        if(a>start)wedge(start,a);
+        start=Math.max(start,b);
+      }
+      if(start<tau)wedge(start,tau);
+      return count;
+    };
+    if(w-wp>.015)shoulderTriangles+=cap(w,shoulderY+.0004,shoulderColors[kind]||shoulderColors[1],24,'half');
+    cap(wp,y+.0008,color,kind===0?24:1,'pavedHalf');
   }
-  const pastel=['#eee1c7','#f3ead6','#e7d8bd','#e4b88c','#d7b892','#f1ebda','#f1d2ae','#e3cebb','#d89979','#e6cab0','#e7e2ca','#c88f7a'],
+  // Original locally inspired palette: predominantly coastal whitewashed
+  // plaster, warm adobe and stone, with varied blue/green painted trims.
+  const pastel=['#eee8dc','#f0eee5','#f1eadb','#e5e7df','#e7d8bd','#e7bf96','#f0e9d1','#eae9d9','#d3dddd','#dfb6a1','#d8dfd2','#ecd7c2','#ebcaaa','#d5a38b'],
+    plinths=['#a8a698','#b4b1a7','#b5a38c','#9a9d98','#bea68b','#c3a694'],
     roofs=['#c2b5a2','#ad9e8a','#cbbdaf','#b7b5af','#b7aa98','#d4c8b8'],
     glazing=['#2d4857','#34484f','#45616a','#344f60','#3c5656'],
-    frame=['#d9d8ce','#b6aba1','#7e7c71','#a68c73','#b8b9ae'],
-    shutters=['#376b71','#51716c','#5e7468','#477078','#766b5b'],
+    frame=['#e9e6dd','#bbb7ab','#a4a29a','#b49e86','#b8b9ae'],
+    shutters=['#355e77','#3e6c68','#4b777c','#506d77','#826459','#5d6544'],
     doors=['#5e594e','#425b59','#59716d','#86745c','#63696a'],
     awnings=['#a73d32','#54866d','#376b96','#8d584a','#c39540'],
     wallSize=(building,area,rand)=>{
@@ -373,38 +445,62 @@ function makeCityWorld(network, upload) {
   let buildingCount=footprints.length;
   for(const {building,p,area,b} of footprints){
     const center=avg(p),m=group(center),dm=group(center,true),rand=random(building.id),H=wallSize(building,area,rand),
-      floors=Math.min(10,Math.max(1,Math.floor(H/2.55))),wall=pastel[Math.floor(rand()*pastel.length)],roof=roofs[Math.floor(rand()*roofs.length)],
+      levels=parseFloat(building.levels??building['building:levels']),
+      floors=Math.min(10,Math.max(1,Number.isFinite(levels)&&levels>0?Math.floor(levels):Math.round(H/2.85))),
+      wall=pastel[Math.floor(rand()*pastel.length)],roof=roofs[Math.floor(rand()*roofs.length)],
       glass=glazing[Math.floor(rand()*glazing.length)],trim=frame[Math.floor(rand()*frame.length)],accent=shutters[Math.floor(rand()*shutters.length)],
-      storefront=doors[Math.floor(rand()*doors.length)],awning=awnings[Math.floor(rand()*awnings.length)];
+      storefront=doors[Math.floor(rand()*doors.length)],awning=awnings[Math.floor(rand()*awnings.length)],plinth=plinths[Math.floor(rand()*plinths.length)];
     m.kind=21;polygon(m,p,H,roof);
     const near=nearest(center,32+Math.max(b[2]-b[0],b[3]-b[1])*.5);
-    let detailBudget=Math.min(2400-dm.data.length/30,near.road?.kind===2?128:92);
-    const commercial=area>55&&near.road?.kind===2&&H>5.2&&rand()<.34;
-    const apartment=H>5.1&&rand()<.63;
+    let detailBudget=Math.min(2450-dm.data.length/30,near.road?.kind===2?132:90);
+    const commercial=area>55&&H>5.2&&(building.type==='commercial'||building.type==='retail'||near.road?.kind===2&&rand()<.39);
+    const apartment=H>5.1&&rand()<.63,industrial=['industrial','warehouse','garage','shed'].includes(building.type)||area>850&&!commercial;
+    const facadeEdges=[];
     for(let i=0;i<p.length;i++){
       const a=p[i],c=p[(i+1)%p.length],d=[c[0]-a[0],c[1]-a[1]],l=Math.hypot(...d);if(l<.1)continue;
       const nx=-d[1]/l,nz=d[0]/l, f=(s,y,o=0)=>[a[0]+d[0]*s/l+nx*o,y,a[1]+d[1]*s/l+nz*o];
       m.kind=21;m.quad(f(0,groundY),f(l,groundY),f(l,H),f(0,H),wall);
-      // Thin roof parapet catches real sunlight and reveals floor heights.
-      if(area>34&&H>4.4&&i%2===0){
-        m.kind=21;m.quad(f(0,H),f(l,H),f(l,H+.27),f(0,H+.27),wall);
-        m.quad(f(0,H+.27),f(l,H+.27),f(l,H+.27,-.12),f(0,H+.27,-.12),trim);
+      // Continuous terraced roof silhouette, with a turned-in coping so
+      // the parapet looks like an enclosure rather than an extra flat floor.
+      if(area>34&&H>4.4){
+        const coping=.22+(hashNumber(building.id)%3)*.04;
+        m.quad(f(0,H),f(l,H),f(l,H+coping),f(0,H+coping),wall);
+        if(i%2===0)m.quad(f(0,H+coping),f(l,H+coping),f(l,H+coping,-.13),f(0,H+coping,-.13),trim);
       }
       if(l<2.2||!near.road||detailBudget<=8)continue;
-      const mid=f(l*.5,0),out=nearest([mid[0]+nx*2.4,mid[2]+nz*2.4],42),
-        inside=nearest([mid[0]-nx*3,mid[2]-nz*3],42);
-      // Limit detailed facade geometry to fronts visible from driveable roads.
+      const mid=f(l*.5,0),out=nearest([mid[0]+nx*2.4,mid[2]+nz*2.4],42),inside=nearest([mid[0]-nx*3,mid[2]-nz*3],42);
       if(out.edge>20||out.edge>inside.edge+4.0)continue;
-      const s=out.edge+2.4,protrude=Math.max(0,Math.min(.82,s-.55));
+      // Spend the fixed per-building LOD budget on the most exposed road
+      // fronts, not whichever edge the OSM polygon happened to begin with.
+      const score=Math.min(20,l)*.42-out.edge+(out.road?.kind===2?4:0);
+      // Exact minimum clearance of the entire wall, not only its midpoint.
+      // A clipped polygon may sit centimetres from the drivable shoulder.
+      // Keep every moulding/awning outside that shoulder even at corners.
+      let protrude=.88;
+      const frontBox=box([a,c],.90);
+      for(const road of query(grid,frontBox)){
+        if(overlaps(frontBox,road.box))protrude=Math.min(protrude,Math.sqrt(segDist(a,c,road.a,road.b))-road.half-.006);
+      }
+      if(protrude<.014)continue;
+      const scale=Math.min(1,protrude/.075);
+      const detailPoint=(s,y,o=0)=>f(s,y,o<=.075?o*scale:Math.min(o,protrude));
+      facadeEdges.push({f:detailPoint,l,i,out,score,protrude});
+    }
+    facadeEdges.sort((a,b)=>b.score-a.score);
+    for(const {f,l,i,out,protrude} of facadeEdges){
+      if(detailBudget<8)break;
       const face=(x0,x1,y0,y1,col,k=21,o=.018)=>{
         if(x1-x0<.05||y1-y0<.05||detailBudget<2)return;
         dm.kind=k;dm.quad(f(x0,y0,o),f(x1,y0,o),f(x1,y1,o),f(x0,y1,o),col);detailBudget-=2;
       };
-      face(0,l,0,.38,'#a79e90',29,.015);
+      face(0,l,0,industrial?.62:.52,plinth,29,.015);
+      if(detailBudget>18&&commercial){
+        face(.06,l-.06,Math.min(2.75,H-.6),Math.min(3.12,H-.4),accent,21,.027);
+      }
       // A continuous raised cornice and plinth stop surfaces reading like cubes.
       face(0,l,H-.18,H+.03,trim,21,.025);
-      const bays=Math.min(5,Math.max(1,Math.round(l/4.4))),step=l/bays, floor=H/floors;
-      const faceBudget=Math.max(16,Math.floor(Math.min(detailBudget,near.road?.kind===2?70:46)));
+      const bays=Math.min(6,Math.max(1,Math.round(l/(industrial?6.0:3.65)))),step=l/bays,floor=H/floors;
+      const faceBudget=Math.max(16,Math.floor(Math.min(detailBudget,out.road?.kind===2?82:52)));
       const faceEnd=detailBudget-faceBudget;
       for(let j=0;j<floors;j++){
         const y0=j*floor;
@@ -412,11 +508,12 @@ function makeCityWorld(network, upload) {
         if(j>0)face(.05,l-.05,y0-.06,y0+.10,trim,21,.027);
         for(let k=0;k<bays;k++){
           if(detailBudget<Math.max(6,faceEnd))break;
-          const x=(k+.5)*step, ww=Math.min(1.45,step*.51), door=j===0&&(k===0||commercial&&k%2===0);
+          const x=(k+.5)*step, ww=Math.min(1.55,step*.54), door=j===0&&(k===0||commercial&&k%2===0||industrial&&k%2===0);
           if(door){
-            const dw=commercial?Math.min(2.3,step*.84):Math.min(1.2,step*.70),h=Math.min(floor-.32,2.55);
-            face(x-dw*.5-.10,x+dw*.5+.10,0,h+.10,trim,21,.024);
-            face(x-dw*.5,x+dw*.5,.04,h,commercial?glass:storefront,commercial?22:21,.038);
+            const dw=commercial?Math.min(2.5,step*.84):industrial?Math.min(3.10,step*.83):Math.min(1.18,step*.70),h=Math.min(floor-.24,commercial||industrial?2.82:2.43);
+            face(x-dw*.5-.14,x+dw*.5+.14,0,h+.14,trim,21,.026);
+            face(x-dw*.5-.021,x+dw*.5+.021,.02,h+.025,'#454845',21,.036);
+            face(x-dw*.5+.025,x+dw*.5-.025,.055,h-.038,commercial?glass:storefront,commercial?22:industrial?23:21,.046);
             if(commercial){
               face(x-.026,x+.026,.06,h,trim,21,.049);
               const sw=dw*.49;
@@ -427,7 +524,10 @@ function makeCityWorld(network, upload) {
                 face(s,s+sw*.25,h0,h0+.08,'#eee9d8',0,.058);
               }
             }
-            else face(x+dw*.31,x+dw*.36,.88,1.02,'#b7a078',0,.049);
+            else if(!industrial){
+              face(x+dw*.31,x+dw*.36,.88,1.02,'#b7a078',0,.058);
+              face(x-dw*.31,x+dw*.31,.22,.56,accent,21,.055);
+            }
             if(commercial&&protrude>.28&&detailBudget>8){
               const shade=.68*protrude;dm.kind=21;
               const u=x-dw*.52,v=x+dw*.52;
@@ -439,11 +539,21 @@ function makeCityWorld(network, upload) {
             }
             continue;
           }
-          const bot=y0+Math.min(.78,floor*.25),top=bot+Math.min(1.35,floor*.52),left=x-ww*.5,right=x+ww*.5;
-          face(left-.085,right+.085,bot-.09,top+.09,trim,21,.028);
-          face(left,right,bot,top,glass,22,.042);
-          if(j===0||near.road?.kind===2)face(x-.025,x+.025,bot,top,trim,21,.052);
-          if(j>0&&k%2===0)face(left,right,bot-.105,bot-.055,trim,21,.06);
+          const bot=y0+Math.min(.82,floor*.27),top=bot+Math.min(1.45,floor*.51),left=x-ww*.5,right=x+ww*.5;
+          // Dark jamb and inset glass stack convey aperture depth even
+          // with a low-poly wall and distant baked sunlight resolution.
+          face(left-.105,right+.105,bot-.11,top+.10,trim,21,.024);
+          face(left-.021,right+.021,bot-.023,top+.022,'#454d4b',21,.039);
+          face(left+.025,right-.025,bot+.035,top-.034,glass,22,.049);
+          if(j===0||out.road?.kind===2)face(x-.025,x+.025,bot,top,trim,21,.059);
+          if(j>0&&k%2===0){
+            face(left-.09,right+.09,bot-.13,bot-.063,trim,21,.075);
+            if(protrude>.22&&detailBudget>4){
+              dm.kind=21;const o=Math.min(.19,protrude*.65);
+              dm.quad(f(left-.075,bot-.062,.058),f(right+.075,bot-.062,.058),f(right+.075,bot-.062,o),f(left-.075,bot-.062,o),trim);
+              detailBudget-=2;
+            }
+          }
           if(j>0&&apartment&&(k+j+i)%3===0&&detailBudget>15&&protrude>.35){
             // Moroccan apartment balconies: shallow structural slab and
             // slim-painted iron railing, not ornament invading the roadway.
@@ -457,13 +567,13 @@ function makeCityWorld(network, upload) {
             }
             detailBudget-=4;
           }else if(j>0&&rand()<.36&&ww>.85&&detailBudget>5){
-            face(left-.22,left-.04,bot,top,accent,21,.044);
-            face(right+.04,right+.22,bot,top,accent,21,.044);
+            face(left-.24,left-.055,bot,top,accent,23,.055);
+            face(right+.055,right+.24,bot,top,accent,23,.055);
           }
         }
       }
     }
-    if(area>85&&rand()>.70&&contains(center,p)&&detailBudget>8){
+    if(area>85&&rand()>.70&&contains(center,p)&&detailBudget>=12){
       // Flat-roof stairwell enclosure placed only within the real footprint.
       const rw=Math.min(2.5,(b[2]-b[0])*.20),rd=Math.min(2.5,(b[3]-b[1])*.20);
       if(rw>.6&&rd>.6&&[-1,1].every(x=>[-1,1].every(z=>contains([center[0]+x*rw*.5,center[1]+z*rd*.5],p)))){
@@ -675,5 +785,5 @@ function makeCityWorld(network, upload) {
     }
   }
   return {terrain:terrainModel,groups,models:groups,markers:[marker('#7ce5eb','A'),marker('#ffcf66','B')],showcase,
-    source:map.source||'OpenStreetMap',stats:{triangles,groups:groups.length,buildings:buildingCount,skippedBuildings,clippedBuildings,lamps,palms,trees,wallCount,landmarkStructures}};
+    source:map.source||'OpenStreetMap',stats:{triangles,groups:groups.length,shoulderTriangles,crosswalks,roadMarkings,buildings:buildingCount,skippedBuildings,clippedBuildings,lamps,palms,trees,wallCount,landmarkStructures}};
 }

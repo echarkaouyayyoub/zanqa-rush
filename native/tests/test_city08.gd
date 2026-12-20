@@ -49,13 +49,66 @@ func _initialize() -> void:
 	for _i in range(100):
 		city.step(turn,{"gas":true,"steer":.16},DT)
 	var c: Dictionary=turn.cars[0]
-	_near(c.cityX,1.1879442984,.003,"Turn X")
-	_near(c.cityZ,-9.0580429381,.003,"Turn Z")
-	_near(c.heading,-.2574320403,.0001,"Turn heading")
-	_check(c.steerAngle>.05 and c.roll>.005,"Visible steering and roll")
+	_near(c.cityX,1.1157182261,.003,"Turn X")
+	_near(c.cityZ,-9.0739537457,.003,"Turn Z")
+	_near(c.heading,-.2153529239,.0001,"Turn heading")
+	_check(c.steerAngle>.025 and c.roll>.004,"Visible steering and roll")
 	# The center point may be on a roadway while the body extends beyond it.
 	_check(city.on_road(Vector2(7.2,-100)),"Center on roadway")
 	_check(city.footprint(c,Vector2(7.2,-100),0.0).gap<0,"Oriented body outside roadway")
+	# Identical 60 Hz steering step/release, from city to highway speed.
+	city.setup({"nodes":[[0,0],[0,-5000],[0,5000]],"edges":[[0,1,150,2],[0,2,150,2]]})
+	var peaks: Array[float]=[]
+	for speed: float in [100.0/3.6,45.0,60.0]:
+		var hi:=city.create(sim,sim.colors[0],Callable(),"m3",0,{"from":0,"to":1})
+		hi.time=0.0
+		var hc: Dictionary=hi.cars[0]
+		hc.merge({"v":speed,"worldVX":0.0,"worldVZ":-speed},true)
+		var peak:=0.0
+		for i in range(90):
+			var v:=Vector2(hc.worldVX,hc.worldVZ).length()
+			city.step(hi,{"steer":1 if i<30 else 0},DT)
+			peak=maxf(peak,absf(hc.yawRate))
+			_check(absf(hc.yawRate)*v<=sim.models.m3.grip*.85+.0001,"Rack/rate obeys grip budget")
+		_check(hc.cityX>0 and hc.heading<0,"Right key moves car east on north-up map")
+		_check(absf(hc.yawRate)<.001 and absf(hc.steerAngle)<.001 and hc.hit==0,"Settled released steering")
+		peaks.append(rad_to_deg(peak))
+	_check(peaks[0]<20 and peaks[2]<9 and peaks[2]<peaks[0]*.5,"Yaw decreases as speed grows")
+	print("Peak yaw (deg/s): ",peaks)
+	# Real-data adaptation leaves source widths immutable and permits two cars.
+	city.setup({"id":"el-jadida-city-fixture","nodes":[[0,0],[0,-1000],[0,1000],[30,0],[30,-1000],[60,0],[60,-1000]],"edges":[[0,1,1.9,0],[0,2,1.9,0],[3,4,3.5,1],[5,6,4,2]]})
+	_near(city.roads[0].sourceHalf,1.9,.0001,"Original OSM width")
+	_near(city.roads[0].pavedHalf,2.9,.0001,"Narrow street pavement")
+	_near(city.roads[0].half,3.3,.0001,"Traversable shoulder")
+	_near(city.roads[2].half,5.4,.0001,"Secondary street")
+	_near(city.roads[3].half,7,.0001,"Main avenue")
+	var overtake:=city.create(sim,sim.colors[0],Callable(),"golf",1,{"from":0,"to":1})
+	overtake.time=0.0
+	var leader: Dictionary=overtake.cars[0]
+	var bot: Dictionary=overtake.cars[1]
+	leader.merge({"cityX":0.0,"cityZ":-50.0,"v":8.0,"worldVX":0.0,"worldVZ":-8.0,"heading":0.0},true)
+	bot.merge({"cityX":0.0,"cityZ":-27.0,"v":15.0,"worldVX":0.0,"worldVZ":-15.0,"heading":0.0},true)
+	var passed:=false
+	for i in range(600):
+		city.step(overtake,{"gas":leader.v<8},DT)
+		_check(city.footprint(leader,Vector2(leader.cityX,leader.cityZ),leader.heading).gap>=-.008 and city.footprint(bot,Vector2(bot.cityX,bot.cityZ),bot.heading).gap>=-.008,"Entire body remains inside the wider shoulder")
+		if bot.cityZ<leader.cityZ-8:
+			passed=true
+			break
+	_check(passed and bot.hit+leader.hit==0,"Collision-free AI overtake on narrow adapted street")
+	_check(city.footprint(c,Vector2(2.4,-100),0.0).gap>=0,"Shoulder is traversable")
+	_check(city.on_road(Vector2(3.15,-100)) and not city.on_road(Vector2(3.31,-100)),"Only outer limit is physical")
+	var coasting: Array[Dictionary]=[]
+	for x: float in [0.0,2.4]:
+		var coast:=city.create(sim,sim.colors[0],Callable(),"golf",0,{"from":0,"to":1})
+		coast.time=0.0
+		var cc: Dictionary=coast.cars[0]
+		cc.merge({"cityX":x,"cityZ":-100.0,"heading":0.0,"v":20.0,"worldVX":0.0,"worldVZ":-20.0},true)
+		for _i in range(60):
+			city.step(coast,{},DT)
+		_check(cc.hit==0,"Legal shoulder coasting")
+		coasting.append(cc)
+	_check(coasting[0].roadShoulder==0 and coasting[1].roadShoulder>.1 and coasting[1].v<coasting[0].v-.15,"Progressive shoulder drag and load")
 	# The original controlled A-B-A course must complete without a forced spline.
 	city.setup({"nodes":[[0,0],[0,-430],[120,-430],[500,500],[500,650]],"edges":[[0,1,3,1],[1,2,1.9,0],[3,4,5,2]]})
 	var state:=city.create(sim,sim.colors[0],func():return 0.0,"golf",0)
@@ -90,5 +143,16 @@ func _initialize() -> void:
 	for rival: Dictionary in race.cars.slice(1):
 		print("AI ",rival.name," finish=",rival.finish," hits=",rival.hit)
 		_check(rival.finish!=null and rival.cityPassed,"AI A-B-A "+rival.name)
+	var reverse_junction:=city.create(sim,sim.colors[0],func():return 0.42,"m3",3,{"from":32288,"to":12760})
+	reverse_junction.time=0.0
+	reverse_junction.cars[0].finish=0.0
+	for _i in range(36000):
+		city.step(reverse_junction,{},DT)
+		reverse_junction.cityGrace=0.0
+		if reverse_junction.cars.all(func(k):return k.finish!=null):
+			break
+	for rival: Dictionary in reverse_junction.cars.slice(1):
+		print("Reverse junction AI ",rival.name," finish=",rival.finish," hits=",rival.hit)
+		_check(rival.finish!=null and rival.cityPassed,"AI escapes reverse junction "+rival.name)
 	print("City08: %d failures"%failures)
 	quit(1 if failures else 0)

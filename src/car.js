@@ -740,7 +740,8 @@ function buildDamageGlass(m, pane, stage, origin, model = "zr27") {
   // damage grows, extending existing rays and opening secondary fractures.
   const originalKind = m.kind;
   m.kind = 17;
-  for (const face of source) m.tri(...face);
+  if(model==='zr27')for (const face of source) m.tri(...face);
+  else emitProductionPane(m,source);
   m.kind = originalKind;
   if (!stage) return;
   function star(center, count, scale, level, maxSteps) {
@@ -837,9 +838,13 @@ function productionWindows(id) {
       y0+(y1-y0)*v+.027*(1-u*u),
       z0+(z1-z0)*v
     ];
-    for(let j=0;j<3;j++)for(let i=0;i<8;i++)
-      quad(pane,at(-1+i*.25,j/3),at(-.75+i*.25,j/3),at(-.75+i*.25,(j+1)/3),at(-1+i*.25,(j+1)/3),
-        j===0?'#223b51':i%2?'#315468':'#294859');
+    // Curved automotive glass is tessellated at low cost; its smooth normal
+    // field is also reused by damaged panes rather than flat strip reflections.
+    const across=12,along=4;
+    for(let j=0;j<along;j++)for(let i=0;i<across;i++){
+      const u=-1+2*i/across,v=-1+2*(i+1)/across;
+      quad(pane,at(u,j/along),at(v,j/along),at(v,(j+1)/along),at(u,(j+1)/along),'#304a5c');
+    }
   };
   screen(0,fz+.045,fy+.027,fw-.045,ft-.025,fh-.034,tw-.037);
   screen(1,rt+.035,rh-.041,rw-.043,rz-.045,ry+.037,bw-.04);
@@ -854,8 +859,17 @@ function productionWindows(id) {
     const top=mixP(b,d,t),bottom=mixP(a,e,t);
     const i=[a,b,top,d,e,bottom];
     const front=[a,b,top,bottom],rear=[bottom,top,d,e];
-    for(const poly of [front,rear])
-      quad(pane,...poly,'#29495c');
+    // Two gently bowed panels follow the same rim points; tessellation
+    // preserves an exact shared edge beneath the B pillar.
+    for(const poly of [front,rear]){
+      const q=(u,v)=>{
+        const t=mixP(mixP(poly[0],poly[3],u),mixP(poly[1],poly[2],u),v);
+        t[0]+=side*.014*Math.sin(Math.PI*u)*Math.sin(Math.PI*v);
+        return t;
+      };
+      for(let j=0;j<2;j++)for(let k=0;k<4;k++)
+        quad(pane,q(k/4,j/2),q(k/4,(j+1)/2),q((k+1)/4,(j+1)/2),q((k+1)/4,j/2),'#29495c');
+    }
     outer.push(o);
     inner.push(i);
   }
@@ -863,6 +877,27 @@ function productionWindows(id) {
   productionPanes.set(id,result);return result;
 }
 const panesFor=id=>id==='zr27'?carPanes:productionWindows(id).panes;
+// Average normals only over the glazing interval, not across seals, pillars
+// or detached panes. Stable rounded keys join the mirrored mesh's vertices.
+function emitProductionPane(m,faces) {
+  const sums=new Map(),key=p=>p.map(x=>Math.round(x*100000)).join('/');
+  for(const [a,b,c] of faces){
+    const n=cross(sub(b,a),sub(c,a));
+    for(const p of [a,b,c]){
+      const k=key(p);sums.set(k,add(sums.get(k)||[0,0,0],n));
+    }
+  }
+  const result=[];
+  for(const face of faces){
+    const at=m.data.length;
+    result.push(at/30);m.tri(...face);
+    for(let i=0;i<3;i++){
+      const normal=unit(sums.get(key(face[i])));
+      if(Math.hypot(...normal)>.5)m.data.splice(at+10*i+3,3,...normal);
+    }
+  }
+  return result;
+}
 
 function buildProductionCar(m,paint,id) {
   const c=carSpec(id), width=c.width*.5, W=c.wheelbase*.5, R=c.radius, old=m.kind;
@@ -890,8 +925,19 @@ function buildProductionCar(m,paint,id) {
   m.model=id;m.wheels=[];
   function belt(z){
     let i=1;while(i<c.belt.length-1&&c.belt[i][0]<z)i++;
-    const a=c.belt[i-1],b=c.belt[i];
-    return mixP(a,b,Math.max(0,Math.min(1,(z-a[0])/(b[0]-a[0]))));
+    const a=c.belt[i-1],b=c.belt[i],span=b[0]-a[0],t=Math.max(0,Math.min(1,(z-a[0])/span));
+    // Monotone cubic profile: the shoulder and fender contours curve
+    // continuously between the control stations without overshooting width.
+    const slope=(j,k)=>{
+      if(!j||j===c.belt.length-1){
+        const low=c.belt[Math.max(0,j-1)],hi=c.belt[Math.min(j+1,c.belt.length-1)];
+        return (hi[k]-low[k])/(hi[0]-low[0]);
+      }
+      const lo=c.belt[j-1],v=c.belt[j],hi=c.belt[j+1];
+      const x=(v[k]-lo[k])/(v[0]-lo[0]),y=(hi[k]-v[k])/(hi[0]-v[0]);
+      return x*y<=0?0:2*x*y/(x+y);
+    };
+    return [z,...[1,2].map(k=>(2*t*t*t-3*t*t+1)*a[k]+(t*t*t-2*t*t+t)*span*slope(i-1,k)+(-2*t*t*t+3*t*t)*b[k]+(t*t*t-t*t)*span*slope(i,k))];
   }
   // Rounded bumper corners: piecewise convex extension of the nose and rear
   // fascias. All the face details use exactly the same curvature.
@@ -902,15 +948,35 @@ function buildProductionCar(m,paint,id) {
     let i=1;while(i<fractions.length-1&&t>fractions[i])i++;
     return offsets[i-1]+(offsets[i]-offsets[i-1])*(t-fractions[i-1])/(fractions[i]-fractions[i-1]);
   }
+  // A bumper is not a vertical plate: recess the lower diffuser and deck,
+  // tapering the curvature continuously into the quarter panels.
+  const capY=[.115,.27,.42,.58,.73,.86,.98];
+  const capDepth=rear=>rear?[.065,.03,0,0,.015,.060,.072]:[.073,.022,0,0,.022,.064,.078];
+  const recess=(y,rear)=>{
+    const d=capDepth(rear);let i=1;while(i<capY.length-1&&y>capY[i])i++;
+    const t=Math.max(0,Math.min(1,(y-capY[i-1])/(capY[i]-capY[i-1])));
+    return d[i-1]+t*(d[i]-d[i-1]);
+  };
   const shellPoint=(x,y,z)=>{
     const f=Math.max(0,1-(z-c.front)/.35),r=Math.max(0,1-(c.rear-z)/.35);
-    return [x,y,z+f*f*wrapFace(x,false)-r*r*wrapFace(x,true)];
+    return [x,y,z+f*f*(wrapFace(x,false)+recess(y,false))-r*r*(wrapFace(x,true)+recess(y,true))];
   };
   const [fz,fy,fw,ft,fh,tw,rt,rh,rw,rz,ry,bw]=c.cabin;
   const archR=R+.061,under=.15;
   const base=[...c.belt.map(p=>p[0]),fz,rz,-W-archR-.012,-W+archR+.012,W-archR-.012,W+archR+.012];
   for(const w of [-W,W])for(let k=0;k<=16;k++)base.push(w-archR*Math.cos(k*Math.PI/16));
-  const zs=[...new Set(base.map(v=>+v.toFixed(7)))].sort((a,b)=>a-b);
+  // Distinct door lengths and end-seams. Insert only enough longitudinal
+  // stations for curved metal skins rather than subdividing every triangle.
+  const doorCuts=id==='golf'?[-.94,.37,1.08]:id==='m3'?[-.62,.98]:[-.57,1.06];
+  const handles=id==='golf'?[.19,.88]:id==='m3'?[.80]:[.85];
+  base.push(...doorCuts,...handles,...handles.flatMap(z=>[z-.078,z+.078]));
+  for(const z of [c.rear-.14,c.rear-.30,c.front+.14,c.front+.30])base.push(z);
+  const zControl=[...new Set(base.map(v=>+v.toFixed(7)))].sort((a,b)=>a-b);
+  const zs=[zControl[0]];
+  for(let i=1;i<zControl.length;i++){
+    const a=zControl[i-1],b=zControl[i],n=Math.ceil((b-a)/.25);
+    for(let k=1;k<=n;k++)zs.push(a+(b-a)*k/n);
+  }
   const lower=z=>{
     let y=under;
     for(const w of [-W,W])if(Math.abs(z-w)<=archR+1e-7)y=Math.max(y,R+.001+Math.sqrt(Math.max(0,archR*archR-(z-w)*(z-w))));
@@ -919,13 +985,28 @@ function buildProductionCar(m,paint,id) {
   for(const side of [-1,1]){
     const at=(x,y,z)=>[side*x,y,z];
     const row=z=>{
-      const [,y,w]=belt(z),bottom=lower(z);
-      const lip=w-.017;
-      return [shellPoint(side*lip,bottom,z),shellPoint(side*w,Math.min(y-.036,bottom+(y-bottom)*.50),z),
-        shellPoint(side*(w-.018),y-.035,z),shellPoint(side*(w-.067),y,z)];
+      const [,y,w]=belt(z),bottom=lower(z),tuck=bottom>.30?.013:.048;
+      return [[0,tuck],[.21,.025],[.44,.012],[.66,0],[.84,.008],[.95,.030],[1,.067]]
+        .map(([t,off])=>shellPoint(side*(w-off),bottom+(y-bottom)*t,z));
     };
     const sideRows=zs.map(row);
-    kind(3,()=>skin(sideRows,[shade,paint,glint]));
+    kind(3,()=>skin(sideRows,[shade,flank,paint,paint,glint,paint]));
+    // Intersect trims with the deformed cross section. This positions the
+    // seam and handles millimetres outside the actual skin, not a flat plane.
+    function sideAt(z,y,offset=.004){
+      const p=row(z);let i=1;while(i<p.length-1&&p[i][1]<y)i++;
+      const a=p[i-1],b=p[i],t=Math.max(0,Math.min(1,(y-a[1])/(b[1]-a[1]||1)));
+      const q=mixP(a,b,t);q[0]+=side*offset;return q;
+    }
+    function trimLine(z0,z1,y0,y1,thickness,color,offset=.006){
+      const n=Math.max(1,Math.ceil(Math.abs(z1-z0)/.1));
+      for(let i=0;i<n;i++){
+        const a=i/n,b=(i+1)/n,za=z0+(z1-z0)*a,zb=z0+(z1-z0)*b,ya=y0+(y1-y0)*a,yb=y0+(y1-y0)*b;
+        if(ya-thickness/2<=lower(za)||yb-thickness/2<=lower(zb))continue;
+        m.quad(sideAt(za,ya-thickness/2,offset),sideAt(zb,yb-thickness/2,offset),
+          sideAt(zb,yb+thickness/2,offset),sideAt(za,ya+thickness/2,offset),color);
+      }
+    }
     for(let i=1;i<zs.length;i++) {
       const a=sideRows[i-1],b=sideRows[i];
       kind(16,()=>m.quad(a[0],b[0],[side*.60,b[0][1],b[0][2]],[side*.60,a[0][1],a[0][2]],black));
@@ -953,46 +1034,110 @@ function buildProductionCar(m,paint,id) {
       // Complete the wheel arch lip and expose a genuine rotating wheel.
       const first=m.data.length/30;
       const atWheel=(angle,r,d)=>at(track+d,R+.001+r*Math.cos(angle),z+r*Math.sin(angle));
-      for(let j=0;j<28;j++){
-        const a=j*2*Math.PI/28,b=(j+1)*2*Math.PI/28;
-        const tire=t=>[atWheel(t,R,-c.tread*.5),atWheel(t,R,c.tread*.37),
-          atWheel(t,R*.975,c.tread*.49),atWheel(t,R*.81,c.tread*.5)];
-        kind(13,()=>stitch(tire(a),tire(b),[rubber,'#292e35','#20252c']));
-        const face=t=>[atWheel(t,R*.81,c.tread*.502),atWheel(t,R*.76,c.tread*.51),atWheel(t,R*.71,c.tread*.39),atWheel(t,R*.68,c.tread*.21),atWheel(t,R*.34,c.tread*.17)];
-        kind(14,()=>stitch(face(a),face(b),[chrome,rim,grey,'#5c626a']));
-        kind(14,()=>m.tri(face(a)[4],face(b)[4],atWheel(0,0,c.tread*.17),'#353c47'));
+      // Revolved tyre and dish: analytic radial normals remove the segmented
+      // metallic highlights and wheel wobble without increasing draw calls.
+      function lathe(profile,colors,k){
+        const segments=32,normal=(a,i)=>{
+          const lo=profile[Math.max(0,i-1)],hi=profile[Math.min(i+1,profile.length-1)];
+          const dr=hi[0]-lo[0],dx=hi[1]-lo[1];
+          return unit([-side*dr,Math.cos(a)*dx,Math.sin(a)*dx]);
+        };
+        kind(k,()=>{
+          for(let j=0;j<segments;j++){
+            const a=j*2*Math.PI/segments,b=(j+1)*2*Math.PI/segments;
+            for(let i=1;i<profile.length;i++){
+              const u=profile[i-1],v=profile[i],start=m.data.length;
+              // Mirroring the wheel also mirrors winding. Keep the normals
+              // outward and aligned with both the vertex and triangle order.
+              const reverse=side>0;
+              const corners=[atWheel(a,...u),atWheel(a,...v),atWheel(b,...v),atWheel(b,...u)];
+              const ns=[normal(a,i-1),normal(a,i),normal(b,i),normal(b,i-1)];
+              const order=reverse?[0,3,2,1]:[0,1,2,3];
+              m.quad(...order.map(j=>corners[j]),colors[i-1]);
+              const norms=[0,1,2,2,3,0].map(j=>ns[order[j]]);
+              for(let l=0;l<6;l++)m.data.splice(start+l*10+3,3,...norms[l]);
+            }
+          }
+        });
       }
-      const spokes=id==='golf'?5:id==='m3'?10:7;
+      lathe([[R*.975,-c.tread*.5],[R,-c.tread*.32],[R,c.tread*.32],[R*.975,c.tread*.47],[R*.90,c.tread*.52],[R*.815,c.tread*.505]],
+        ['#1b2027',rubber,'#292d32','#23282e','#1c2027'],13);
+      lathe([[R*.815,c.tread*.505],[R*.78,c.tread*.53],[R*.745,c.tread*.51],[R*.70,c.tread*.35],[R*.675,c.tread*.18],[R*.34,c.tread*.155]],
+        [chrome,rim,'#30363c',grey,'#5f666e'],14);
+      for(let j=0;j<32;j++){
+        const a=j*2*Math.PI/32,b=(j+1)*2*Math.PI/32;
+        kind(14,()=>m.tri(atWheel(a,R*.34,c.tread*.155),atWheel(b,R*.34,c.tread*.155),atWheel(0,0,c.tread*.155),'#353c47'));
+      }
+      const spokes=id==='golf'?5:id==='m3'?10:5;
       for(let j=0;j<spokes;j++){
-        const t=j*2*Math.PI/spokes,width=.095;
-        kind(14,()=>m.quad(atWheel(t-width*1.8,R*.17,c.tread*.525),atWheel(t+width*1.8,R*.17,c.tread*.525),
-          atWheel(t+width,R*.715,c.tread*.46),atWheel(t-width,R*.715,c.tread*.46),j%2?rim:chrome));
+        const t=j*2*Math.PI/spokes;
+        for(const branch of (id==='m3'?[0]:[-1,1])){
+          const offset=branch*(id==='golf'?.089:.105),w=id==='m3'?.063:.056;
+          const a=atWheel(t+offset*.22-w*1.4,R*.18,c.tread*.525),b=atWheel(t+offset*.22+w*1.4,R*.18,c.tread*.525),
+            c0=atWheel(t+offset+w,R*.735,c.tread*.46),d=atWheel(t+offset-w,R*.735,c.tread*.46);
+          const bevel=p=>[p[0]-side*.014,p[1],p[2]];
+          kind(14,()=>{m.quad(a,b,c0,d,rim);m.quad(a,d,bevel(d),bevel(a),'#4c5763');m.quad(b,bevel(b),bevel(c0),c0,chrome);});
+        }
       }
-      kind(14,()=>m.tube(atWheel(0,0,c.tread*.54),atWheel(0,0,c.tread*.57),R*.14,chrome,12));
-      kind(15,()=>m.box(side*(track+c.tread*.21),R+.001+.015,z+R*.47,.07,.15,.10,id==='golf'?'#ba242c':grey));
+      kind(14,()=>m.tube(atWheel(0,0,c.tread*.54),atWheel(0,0,c.tread*.57),R*.14,grey,16));
+      for(let j=0;j<5;j++){
+        const t=j*2*Math.PI/5;
+        kind(14,()=>m.tube(atWheel(t,R*.20,c.tread*.525),atWheel(t,R*.20,c.tread*.555),.013,chrome,6));
+      }
+      kind(15,()=>{m.box(side*(track+c.tread*.21),R+.001+.015,z+R*.47,.065,.135,.10,id==='golf'?'#a21821':id==='m3'?'#253d65':grey);
+        m.box(side*(track+c.tread*.247),R+.001+.015,z+R*.47,.01,.087,.065,'#b2b9bf');});
       for(let k=first;k<m.data.length/30;k++)m.wheels.push(k);
     }
-    // Door seams, rub strips, handles and trim follow the body surface.
-    for(const dz of (id==='golf'?[-.83,1.11]:id==='m3'?[-.55,.89]:[-.39,.92])){
-      const x=belt(dz)[2]-.015;
-      kind(16,()=>m.quad(at(x,.73,dz),at(x,.73,dz+.008),at(x+.006,.214,dz+.052),at(x+.006,.214,dz+.045),grey));
+    // Model-specific panel shut lines and handle recesses on actual skin.
+    kind(16,()=>{
+      for(const dz of doorCuts){
+        const top=belt(dz)[1]-.045,baseY=Math.max(.23,lower(dz)+.012);
+        if(top>baseY+.01)for(let y=baseY;y<top;y+=.12){
+          const hi=Math.min(top,y+.12);
+          m.quad(sideAt(dz-.004,y),sideAt(dz+.004,y),sideAt(dz+.004,hi),sideAt(dz-.004,hi),black);
+        }
+      }
+      trimLine(doorCuts[0],doorCuts.at(-1),.231,.231,.012,grey);
+    });
+    for(const hz of handles){
+      const hy=belt(hz)[1]-.119;
+      kind(16,()=>trimLine(hz-.085,hz+.085,hy,hy,.037,black,.009));
+      kind(3,()=>trimLine(hz-.069,hz+.069,hy+.005,hy+.005,.022,paint,.013));
+      kind(20,()=>trimLine(hz-.059,hz+.059,hy+.016,hy+.016,.004,chrome,.015));
     }
-    const hz=id==='golf'?.58:id==='m3'?.48:.55,hw=belt(hz)[2]-.006;
-    kind(20,()=>m.box(side*hw,.735,hz,.025,.026,.156,chrome));
-    const mx=fw+.12, my=fy+.091, mz=fz+.12;
-    kind(16,()=>m.tube(at(fw,fy+.035,mz),at(mx,my,mz),.026,black,6));
-    kind(3,()=>m.box(side*(mx+.035),my,mz,.17,.105,.22,paint));
-    kind(20,()=>m.box(side*(mx+.035),my,mz+.112,.126,.075,.008,'#8ca9be'));
+    // A visible wrapping tail-light extension, bounded by the rear panel.
+    if(id!=='mustang')kind(18,()=>{
+      const z0=c.rear-(id==='golf'?.28:.21),z1=c.rear-.055;
+      trimLine(z0,z1,belt(z0)[1]-.12,belt(z1)[1]-.12,.095,'#a71d29',.01);
+      trimLine(z0+.02,z1,belt(z0)[1]-.093,belt(z1)[1]-.093,.018,'#fb4447',.012);
+    });
+    const mx=fw+.12,my=fy+.091,mz=fz+.12;
+    kind(16,()=>m.tube(at(fw,fy+.035,mz),at(mx,my,mz),.026,black,8));
+    // A curved aerodynamic mirror housing with optical front cap, indicator
+    // and reflective rear glass rather than a painted rectangular block.
+    const mirror=(z,wx,hy)=>Array.from({length:9},(_,i)=>{
+      const a=i*Math.PI/4;
+      return at(mx+.04+wx*Math.cos(a),my+hy*Math.sin(a),mz+z);
+    });
+    const rings=[mirror(-.112,.019,.016),mirror(-.081,.068,.043),mirror(-.023,.086,.053),mirror(.070,.081,.051),mirror(.105,.069,.043)];
+    kind(3,()=>skin(rings,[paint,flank,glint,paint,paint,flank,paint,paint]));
+    const edge=rings.at(-1),inside=mirror(.111,.060,.034);
+    kind(16,()=>stitch(edge,inside,black));
+    kind(20,()=>{const center=at(mx+.04,my,mz+.114);for(let i=1;i<inside.length;i++)m.tri(center,inside[i-1],inside[i],'#8ca9be');});
+    kind(19,()=>m.quad(at(mx+.092,my-.019,mz-.055),at(mx+.122,my-.019,mz-.024),at(mx+.122,my-.005,mz-.024),at(mx+.092,my-.005,mz-.055),'#dfecf5'));
   }
   // Roof crown, swept front screen, pillars and rear deck/hatch.
   const win=productionWindows(id);
   for(const side of [-1,1]){
     const at=(x,y,z)=>[side*x,y,z];
-    const roof=(z,y,w,h)=>[at(0,h,z),at(w*.67,h-.010,z),at(w,y,z)];
-    const rows=[roof(ft,fh,tw,Math.min(c.height,fh+.034)),
-      roof((ft+rt)*.5,c.height-.027,(tw+rw)*.505,c.height),
-      roof(rt,rh,rw,Math.min(c.height,rh+.032))];
-    kind(3,()=>skin(rows,[paint,glint]));
+    const roof=(z,y,w,h)=>[0,.25,.50,.75,.9,1].map(t=>at(w*t,y+(h-y)*(1-t*t),z));
+    const rows=Array.from({length:7},(_,i)=>{
+      const t=i/6,z=ft+(rt-ft)*t,mid=Math.sin(t*Math.PI);
+      const y=fh+(rh-fh)*t+mid*.012,w=tw+(rw-tw)*t+mid*.007;
+      const h=Math.min(c.height,fh+.034+(rh-fh)*t+mid*.023);
+      return roof(z,y,w,h);
+    });
+    kind(3,()=>skin(rows,[paint,paint,paint,glint,flank]));
     const [a,b,d,e]=win.outer[side<0?0:1], [ia,ib,bt,idr,ie,bb]=win.inner[side<0?0:1];
     kind(3,()=>{
       m.quad(a,b,ib,ia,flank);
@@ -1030,11 +1175,11 @@ function buildProductionCar(m,paint,id) {
     const cuts=[-Infinity,...[...fractions.slice(1)].reverse().map(f=>-f*w),0,...fractions.slice(1).map(f=>f*w),Infinity];
     // Clip to the shared curvature stations so a lens or grille cannot cut
     // through its convex underlying bumper at the middle of a long triangle.
-    const clip=(poly,limit,sign)=>{
+    const clip=(poly,limit,sign,axis=0)=>{
       const out=[];let a=poly[poly.length-1];
       for(const b of poly){
-        const ia=(a[0]-limit)*sign>=0,ib=(b[0]-limit)*sign>=0;
-        if(ia!==ib)out.push(mixP(a,b,(limit-a[0])/(b[0]-a[0])));
+        const ia=(a[axis]-limit)*sign>=0,ib=(b[axis]-limit)*sign>=0;
+        if(ia!==ib)out.push(mixP(a,b,(limit-a[axis])/(b[axis]-a[axis])));
         if(ib)out.push(b);
         a=b;
       }
@@ -1044,17 +1189,27 @@ function buildProductionCar(m,paint,id) {
       for(let j=1;j<cuts.length;j++){
         const a=Number.isFinite(cuts[j-1])?clip(points,cuts[j-1],1):points;
         if(a.length<3)continue;
-        const pts=(Number.isFinite(cuts[j])?clip(a,cuts[j],-1):a).map(([x,y])=>[x,y,z-dir*wrapFace(x,rear)]);
-        for(let i=2;i<pts.length;i++)if(Math.hypot(...cross(sub(pts[i-1],pts[0]),sub(pts[i],pts[0])))>.0000001)m.tri(pts[0],pts[i-1],pts[i],color);
+        const slab=Number.isFinite(cuts[j])?clip(a,cuts[j],-1):a;
+        // Split at both bend axes so layered optics, seams and painted
+        // skins share an identical bumper profile at every bend.
+        if(slab.length<3)continue;
+        const rows=[-Infinity,...capY,Infinity];
+        for(let l=1;l<rows.length;l++){
+          const h=Number.isFinite(rows[l-1])?clip(slab,rows[l-1],1,1):slab;
+          if(h.length<3)continue;
+          const pts=(Number.isFinite(rows[l])?clip(h,rows[l],-1,1):h).map(([x,y])=>[x,y,z-dir*(wrapFace(x,rear)+recess(y,rear))]);
+          for(let i=2;i<pts.length;i++)if(Math.hypot(...cross(sub(pts[i-1],pts[0]),sub(pts[i],pts[0])))>.0000001)m.tri(pts[0],pts[i-1],pts[i],color);
+        }
       }
     });
   };
   const rect=(rear,x0,x1,y0,y1,col,k=3,depth=.0)=>face(rear,[[x0,y0],[x1,y0],[x1,y1],[x0,y1]],col,k,depth);
   const endFace=(rear)=>{
     const z=rear?c.rear:c.front,[,y,w]=belt(z);
-    const edge=w-.067,mid=under+(y-under)*.5;
+    const edge=w-.067;
     const top=[-.88,-.72,-.46,-.23,0,.23,.46,.72,.88].map(t=>[edge*t,y+.034*(1-t*t)]);
-    face(rear,[[-w+.017,under],[w-.017,under],[w,mid],[w-.018,y-.035],[edge,y],...top.reverse(),[-edge,y],[-w+.018,y-.035],[-w,mid]],rear?flank:paint,3);
+    const profile=[[0,.048],[.21,.025],[.44,.012],[.66,0],[.84,.008],[.95,.030],[1,.067]].map(([t,o])=>[w-o,under+(y-under)*t]);
+    face(rear,[...profile.map(([x,y])=>[-x,y]).slice(0,1),...profile,...top.reverse(),...profile.slice().reverse().map(([x,y])=>[-x,y])],rear?flank:paint,3);
     face(rear,[[-w+.032,.119],[w-.032,.119],[w-.017,.165],[-w+.017,.165]],black,16,.018);
   };
   endFace(false);endFace(true);
@@ -1113,6 +1268,17 @@ function buildProductionCar(m,paint,id) {
     }
     rect(true,-.73,.73,.17,.37,black,16,.017);
   }
+  // Rear upper shut-line and bumper crease follow curvature, and reflectors
+  // sit low in the diffuser; the original generic plate gains a surround.
+  const rw0=faceWidth(true),tailY=belt(c.rear)[1];
+  rect(true,-rw0*.79,rw0*.79,tailY-.052,tailY-.047,'#272d33',16,.009);
+  rect(true,-rw0*.83,rw0*.83,.394,.402,shade,3,.005);
+  for(const sign of [-1,1]){
+    const a=Math.min(sign*.72,sign*.56),b=Math.max(sign*.72,sign*.56);
+    rect(true,a,b,.311,.345,'#592028',16,.012);
+    rect(true,a+.012,b-.012,.316,.339,'#a51f2a',18,.016);
+  }
+  if(id==='golf')kind(18,()=>m.box(0,1.367,rt+.169,.55,.014,.009,'#b8222b'));
   // Neutral plate recessed between molded bumper surfaces and exhausts.
   kind(16,()=>m.box(0,c.plateY,c.rear+.016,.43,.137,.016,black));
   kind(20,()=>m.box(0,c.plateY,c.rear+.027,.375,.100,.009,'#aeb8bf'));
@@ -1130,7 +1296,7 @@ function buildProductionCar(m,paint,id) {
     });
   }
   m.kind=17;
-  m.panes=win.panes.map(faces=>faces.map(face=>{const index=m.data.length/30;m.tri(...face);return index;}));
+  m.panes=win.panes.map(faces=>emitProductionPane(m,faces));
   m.kind=old;
 }
 

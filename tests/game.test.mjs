@@ -100,7 +100,7 @@ test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and
   assert.equal(elements.lap.textContent,'ALLER · 1/2');
   events.keydown({code:'KeyM',target:{},preventDefault:dummy});
   frame();assert.equal(elements.mapLabel.textContent,'RÉSEAU ROUTIER');
-  events.keydown({code:'Escape',target:{}});frame();assert.equal(elements.mapLabel.textContent,'RUES À PROXIMITÉ');
+  events.keydown({code:'Escape',target:{}});frame();assert.equal(elements.mapLabel.textContent,'CAP DU PILOTE');
   elements.pause.onclick();assert.equal(elements.paused.hidden,false);
   const clock=elements.clock.textContent;
   elements.tuneRace.onclick();frame();assert.equal(elements.settings.hidden,false);
@@ -113,4 +113,23 @@ test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and
   [car.cityX,car.cityZ]=net.nodes[a];car.worldVX=car.worldVZ=0;frame();
   assert.equal(elements.results.hidden,false);assert.equal(elements.scores.children.length,4);
   elements.again.onclick();assert.equal(race.city.from,a);assert.equal(race.city.to,b);
+});
+
+
+test('City navigation uses right-handed world coordinates, heading-up local map and truthful offscreen bearings',()=>{
+  const ctx={};
+  runInNewContext(read('src/game.js').split("\n(() => {")[0],ctx);
+  const nav=ctx.CityNavigation;
+  for(const h of [0,Math.PI/2,Math.PI,-Math.PI/2,-Math.PI+.001]){
+    const ahead=nav.offset(-Math.sin(h)*80,-Math.cos(h)*80,h);
+    assert.ok(Math.abs(ahead[0])<1e-8 && Math.abs(ahead[1]+80)<1e-8);
+    const right=nav.offset(Math.cos(h)*40,-Math.sin(h)*40,h);
+    assert.ok(Math.abs(right[0]-40)<1e-8 && Math.abs(right[1])<1e-8);
+    assert.ok(Math.abs(nav.angle(-Math.sin(h),-Math.cos(h),h))<1e-8);
+    assert.ok(Math.abs(nav.angle(Math.cos(h),-Math.sin(h),h)-Math.PI/2)<1e-8);
+  }
+  const end=nav.edge([1000,450],[320,320],640,640,26);
+  assert.equal(end[0],614);
+  assert.ok(Math.abs((end[1]-320)/(end[0]-320)-130/680)<1e-8);
+  assert.deepEqual(Array.from(nav.offset(18,-23,0)),[18,-23]);
 });
