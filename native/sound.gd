@@ -127,6 +127,16 @@ const GLASS := ["", "crack", "web", "laminate", "shower"]
 const NOTES := [329.63, 493.88, 523.25, 659.26, 830.61, 987.77, 1318.51]
 const CUES := {"click": 0.14, "count": 0.27, "go": 0.29, "boost": 0.36, "finish": 0.31}
 const LOOP_FADE := 192 # overlap in samples, not a fade to silence
+# Illustrative shared tyre/ground signatures, not location-specific recordings.
+# [level, pitch, default roughness, loose particles, chatter, squeal]
+const SURFACES := {
+	"asphalt": [1.0,1.0,.12,0.0,.16,1.0],
+	"paving": [1.42,.79,.66,.08,.90,.85],
+	"gravel": [1.20,1.23,.58,.90,.60,.45],
+	"dirt": [.86,.68,.55,.55,.46,.30],
+	"sand": [.62,.58,.68,.26,.28,.18],
+	"concrete": [1.16,1.14,.24,.02,.40,.96],
+}
 
 var _voices := {}
 var _bank := {}
@@ -189,7 +199,7 @@ func _ready() -> void:
 	_effects_bus = _bus("effects", output)
 	set_levels(_engine_level, _effects_level)
 
-	for key: String in ["wind", "road", "tyre", "kerb", "scrape", "turbo", "ambience", "gravel"]:
+	for key: String in ["wind", "road", "tread", "tyre", "kerb", "scrape", "turbo", "ambience", "gravel"]:
 		_bank[key] = _synthesize(key, 1.0, true)
 	for model: String in PROFILES:
 		_bank[model + "_engine"] = _pressure_wave(PROFILES[model], false)
@@ -210,7 +220,7 @@ func _ready() -> void:
 
 	for key: String in ["engine", "intake", "shift", "acoustic"]:
 		_player(key, _engine_bus)
-	for key: String in ["wind", "road", "tyre", "turbo", "ambience"] + CUES.keys():
+	for key: String in ["wind", "road", "tread", "tyre", "turbo", "ambience"] + CUES.keys():
 		_player(key, _effects_bus)
 	var side := _bus("edge", _effects_bus, true)
 	_player("kerb", side)
@@ -227,6 +237,7 @@ func _ready() -> void:
 		_player(key, motor, "engine")
 		_player(key + "_intake", motor, "intake")
 		var wheels := _bus(key + "_fx", _effects_bus, true)
+		_player(key + "_road", wheels, "road")
 		_player(key + "_tyre", wheels, "tyre")
 		_player(key + "_scrape", wheels, "scrape")
 		_player(key + "_rush", wheels, "wind")
@@ -340,6 +351,10 @@ func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 			"road":
 				sample = 1.9 * bass + 0.38 * mid + 0.12 * air
 				sample *= 0.93 + 0.13 * sin(TAU * 13.0 * t) + 0.08 * sin(TAU * 37.0 * t)
+			"tread":
+				# Dense irregular clatter, kept quieter than the base tyre bed.
+				var chatter := absf(sin(TAU * 19.0 * t + 1.2 * sin(TAU * 3.0 * t)))
+				sample = (1.2 * mid + .45 * (air - mid)) * (.35 + .65 * chatter * chatter)
 			"wind":
 				sample = (mid - bass + 0.24 * air) * (0.88 + 0.12 * sin(TAU * 3.0 * t))
 			"ambience":
@@ -377,7 +392,7 @@ func _synthesize(key: String, duration: float, loop := false) -> AudioStreamWAV:
 			if key != "finish":
 				sample *= exp(-4.4 * t / duration)
 		samples[i] = sample
-	return _wav(samples, loop, key in ["road", "wind", "ambience"])
+	return _wav(samples, loop, key in ["road", "tread", "wind", "ambience"])
 
 
 func _crash_key(wall: bool, severe: bool) -> String:
@@ -501,12 +516,16 @@ func _pan_for(offset: Vector2) -> float:
 	return 0.84 * offset.x / sqrt(3.0 + offset.x * offset.x + 0.16 * offset.y * offset.y)
 
 
-func _doppler(offset: Vector2, source: Dictionary, me: Dictionary) -> float:
+func _relative_velocity(source: Dictionary, me: Dictionary) -> Vector2:
 	var relative := Vector2(me.get("vx", 0.0) - source.get("vx", 0.0), me.v - source.v)
 	if source.has("cityX") and me.has("cityX"):
 		var world := Vector2(me.get("worldVX",0.0)-source.get("worldVX",0.0),me.get("worldVZ",0.0)-source.get("worldVZ",0.0))
 		relative = _listener_space(world,me.heading)
-	var closing := offset.dot(relative) / maxf(3.5, offset.length())
+	return relative
+
+
+func _doppler(offset: Vector2, source: Dictionary, me: Dictionary) -> float:
+	var closing := offset.dot(_relative_velocity(source,me)) / maxf(3.5, offset.length())
 	return clampf(343.0 / (343.0 - closing), 0.85, 1.17)
 
 
@@ -588,6 +607,22 @@ func _impact(car: Dictionary, me: Dictionary, time: float, length: float) -> voi
 	_play(key, level, pitch)
 
 
+func _surface_mix(car: Dictionary, shoulder: float, speed: float) -> Dictionary:
+	var spec: Array = SURFACES.get(car.get("roadSurface","asphalt"),SURFACES.asphalt)
+	var rough := clampf(car.get("roadRoughness",car.get("roughness",spec[2])),0.0,1.0)
+	var grip := clampf(car.get("roadGrip",1.0),.3,1.1)
+	var rolling := clampf(speed/65.0,0.0,1.0)
+	var fast := clampf(speed/250.0,0.0,1.2)
+	return {
+		"base": (.18*spec[0]+.045*rough+.055*shoulder)*sqrt(fast),
+		"pitch": spec[1]*(.51+.98*fast)+.14*shoulder,
+		"texture": .12*spec[4]*rolling*(.4+.6*rough),
+		"texture_pitch": spec[1]*(.55+1.1*fast),
+		"particles": .25*rolling*maxf(shoulder,spec[3]),
+		"squeal": spec[5]*(.7+.3*grip),
+	}
+
+
 func _slip(car: Dictionary) -> float:
 	var lateral := atan2(absf(car.get("vx",0.0)),maxf(2.0,car.v))
 	var skid := maxf(smoothstep(.06,.34,lateral),.85 if car.drift else 0.0)
@@ -651,15 +686,15 @@ func _rival(index: int, car: Dictionary, me: Dictionary, offset: Vector2, dt: fl
 	var gain := .54 * _falloff(offset.length()) * (1.0 - _duck)
 	var doppler := _doppler(offset, car, me)
 	_motor(key,car,speed,gain,doppler,dt,false)
-	_mix(key + "_tyre",doppler*(.81+speed*.0012),gain*.25*_slip(car))
+	var material := _surface_mix(car,clampf(car.get("roadShoulder",0.0),0,1),speed)
+	_mix(key + "_road",material.pitch*doppler,gain*(material.base+.22*material.texture))
+	_mix(key + "_tyre",doppler*(.81+speed*.0012),gain*.25*_slip(car)*material.squeal)
 	_mix(key + "_scrape",doppler*(.70+speed*.002),gain*.24*car.get("grind",0.0))
-	# Transparent pass-by bed, tied to separation and actual relative speed.
-	var relative: float = me.v-car.v
-	if car.has("cityX") and me.has("cityX"):
-		var world := Vector2(me.get("worldVX",0.0)-car.get("worldVX",0.0),me.get("worldVZ",0.0)-car.get("worldVZ",0.0))
-		relative = _listener_space(world,me.heading).y
-	var near := clampf(1.0-absf(offset.y)/17.0,0.0,1.0)
-	_mix(key+"_rush",.65+.35*clampf(absf(relative)/24.0,0.0,1.0),gain*.36*near*near*clampf(absf(relative)/24.0,0.0,1.0))
+	# A pass-by uses all relative motion, including a perpendicular crossing.
+	var relative := _relative_velocity(car,me)
+	var closing := offset.dot(relative)/maxf(3.5,offset.length())
+	var near := clampf(1.0-offset.length()/24.0,0.0,1.0)
+	_mix(key+"_rush",(.88+.28*tanh(closing/13.0))*doppler,gain*.36*near*near*clampf(relative.length()/24.0,0.0,1.0))
 
 
 func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy := true) -> void:
@@ -687,12 +722,13 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy 
 	_motor("engine",me,speed,body,1.0,dt,true)
 	var roll := speed/250.0
 	var shoulder := clampf(me.get("roadShoulder",0.0),0.0,1.0) if not legacy else smoothstep(6.88,7.48,absf(me.x))
-	var rolling := clampf(speed/65.0,0.0,1.0)
+	var material := _surface_mix(me,shoulder,speed)
 	_mix("wind",.73+.54*roll,body*(.24*pow(roll,1.6)+(.07 if me.boost else 0.0)))
-	_mix("road",.51+.98*roll+.14*shoulder,body*(.18+.045*shoulder)*sqrt(roll))
-	_mix("tyre",(.86 if me.drift else .68)+.39*roll,.34*_slip(me))
+	_mix("road",material.pitch,body*material.base)
+	_mix("tread",material.texture_pitch,body*material.texture)
+	_mix("tyre",(.86 if me.drift else .68)+.39*roll,.34*_slip(me)*material.squeal)
 	_mix("ambience",1.0,.035*(1.0-.60*roll) if not legacy else 0.0)
-	_mix("gravel",.68+.55*roll,body*.20*rolling*shoulder if not legacy else 0.0)
+	_mix("gravel",.68+.55*roll,body*material.particles if not legacy else 0.0)
 	var side := signf(me.x)
 	if not legacy:
 		var hit: Variant = me.get("impact")
@@ -721,6 +757,7 @@ func drive(cars: Array, me: Dictionary, race_time: float, length: float, legacy 
 			_mix(key, 1.0, 0.0)
 			_mix(key + "_intake",1.0,0.0)
 			_mix(key + "_rush",1.0,0.0)
+			_mix(key + "_road", 1.0, 0.0)
 			_mix(key + "_tyre", 1.0, 0.0)
 			_mix(key + "_scrape", 1.0, 0.0)
 

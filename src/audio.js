@@ -351,13 +351,13 @@
     }
     const bumps = oscillator(blocks, kerb);
     const grit = band(pipe, 340, 1.4), surface = band(road, 290, .75);
-    const rush = band(road, 520, .67), tyre = band(road, 1100, 14);
+    const rush = band(road, 520, .67), tyre = band(road, 1100, 14), texture=band(road, 460, 2.1);
     const jet = band(road, 1900, 2), scrape = band(edge, 1650, .95);
     const metal = band(edge, 2620, 18);
     const ambience = local ? band(road, 360,.55) : null;
     const gravel = local ? band(edge, 530,.8) : null;
     return { motor, road, edge, enginePan, roadPan, edgePan, pipe, induction, kerb,
-      body, rasp, bumps, grit, surface, rush, tyre, jet, scrape, metal, loops, bed, bedGain, resonance,intakePipe, ambience, gravel, m,key,
+      body, rasp, bumps, grit, surface, texture, rush, tyre, jet, scrape, metal, loops, bed, bedGain, resonance,intakePipe, ambience, gravel, m,key,
       tuning: local ? 1 : .93 + ((slot * 3) % 7) * .024,
       gear: 0, shifted: -Infinity, down: false, started: false, rpm:m.idle, load:.16, time:NaN, lift:0, gas:false };
   }
@@ -447,18 +447,49 @@
     smooth(v.pipe.frequency,(430+2300*rev+1000*load)*m.pipe,.08);
   }
 
-  function roadSound(v, c, speed, level, local, ds, dx, relative, length) {
-    const fast = speed / 250, rolling = unit(speed / 65);
+  // Acoustic profiles are illustrative tyre/ground signatures, not recordings
+  // of particular streets. Shared continuous noise and smoothed bands avoid
+  // restarting a loop when any wheel crosses a surface boundary.
+  // [level, pitch, default roughness, loose particles, chatter, squeal]
+  const surfaces = Object.freeze({
+    asphalt: [1,1,.12,0,.16,1],
+    paving: [1.42,.79,.66,.08,.90,.85],
+    gravel: [1.20,1.23,.58,.90,.60,.45],
+    dirt: [.86,.68,.55,.55,.46,.30],
+    sand: [.62,.58,.68,.26,.28,.18],
+    concrete: [1.16,1.14,.24,.02,.40,.96]
+  });
+  function surfaceMix(c, shoulder, speed) {
+    const spec=surfaces[c.roadSurface]||surfaces.asphalt;
+    const r=c.roadRoughness??c.roughness;
+    const rough=Number.isFinite(r)?unit(r):spec[2];
+    const grip=Number.isFinite(c.roadGrip)?clamp(c.roadGrip,.3,1.1):1;
+    const run=unit(speed/65), fast=clamp(speed/250,0,1.2);
+    return {
+      base: (.18*spec[0]+.045*rough+.055*shoulder)*Math.sqrt(fast),
+      pitch: spec[1]*(145+350*fast)+180*shoulder,
+      texture: .12*spec[4]*run*(.4+.6*rough),
+      texturePitch: spec[1]*(260+680*fast),
+      particles: .25*run*Math.max(shoulder,spec[3]),
+      squeal: spec[5]*(.7+.3*grip)
+    };
+  }
+
+  function roadSound(v, c, speed, level, local, ds, dx, relative, radial, doppler, length) {
+    const fast = clamp(speed/250,0,1.2), rolling = unit(speed / 65);
     const flutter = Math.sin(19 * ctx.currentTime + dx);
     const lateral=Math.atan2(Math.abs(c.vx||0),Math.max(2,c.v));
     const slip=Math.max(soft(.06,.34,lateral),c.drift?.85:0,c.brake?.28:0,unit(Math.abs(c.yawKick||0)*2.5));
     const shoulder=Number.isFinite(c.cityX)?unit(c.roadShoulder||0):
       unit((Math.abs(c.x)-(globalThis.Sim?.half??8.6)+1.74)/.58);
     smooth(v.road.gain, level);
-    smooth(v.surface.level, (.18+.08*shoulder)*Math.sqrt(fast));
-    smooth(v.surface.hz,145+350*fast+180*shoulder);
-    smooth(v.tyre.level, .47 * rolling * slip, .030);
-    smooth(v.tyre.hz, (c.brake && !c.drift ? 1420 : 960) + speed * 1.25 + 97 * flutter);
+    const material=surfaceMix(c,shoulder,speed);
+    smooth(v.surface.level,material.base,.09);
+    smooth(v.surface.hz,material.pitch*doppler,.09);
+    smooth(v.texture.level,material.texture,.09);
+    smooth(v.texture.hz,material.texturePitch*doppler,.09);
+    smooth(v.tyre.level,.47*rolling*slip*material.squeal,.030);
+    smooth(v.tyre.hz,((c.brake&&!c.drift?1420:960)+speed*1.25+97*flutter)*doppler);
     smooth(v.jet.level,c.boost?.23:(v.key==='golf'?.09*v.load*unit(v.rpm/6000)+.12*v.lift:0),.065);
     smooth(v.jet.hz, 1400 + speed * 5);
     if (local) {
@@ -467,14 +498,14 @@
       // Quiet open-air urban bed, independent of engine revs; not a fake
       // traffic recording. Shape falls off as road/wind dominate at speed.
       if(v.ambience)smooth(v.ambience.level,Number.isFinite(c.cityX)?.032*(1-.60*fast):0,.18);
-      if(v.gravel)smooth(v.gravel.level,.25*rolling*shoulder,.09);
+      if(v.gravel)smooth(v.gravel.level,material.particles,.09);
       const side=Number.isFinite(c.cityX)?(c.impact?.side||0):Math.sign(c.x||0);
       if(v.edgePan.pan)smooth(v.edgePan.pan,.76*side);
     } else {
       // Continuous pass-by envelope follows separation even when snapshots skip the crossing.
-      const near = unit(1 - Math.abs(ds) / 17);
-      smooth(v.rush.level, .46 * near * near * unit(Math.abs(relative) / 24), .035);
-      smooth(v.rush.hz, 1020 + 630 * Math.tanh(ds * relative / 75));
+      const near=unit(1-Math.hypot(dx,ds)/24);
+      smooth(v.rush.level,.42*near*near*unit(relative/24),.035);
+      smooth(v.rush.hz,1020+580*Math.tanh(radial/13));
       const side = stereo(dx, ds);
       for (const node of [v.enginePan, v.roadPan]) if (node.pan) smooth(node.pan, side, .028);
     }
@@ -622,12 +653,15 @@
       const urban=Number.isFinite(me.cityX)&&Number.isFinite(c.cityX);
       const h=me.heading||0;
       const dvx=(me.worldVX||0)-(c.worldVX||0),dvz=(me.worldVZ||0)-(c.worldVZ||0);
-      const relative=urban ? -dvx*Math.sin(h)-dvz*Math.cos(h) : me.v-c.v;
-      const doppler = 1 + (relative * ds + (urban ? (dvx*Math.cos(h)-dvz*Math.sin(h))*dx : 0)) / (343 * Math.hypot(3, distance));
+      const forward=urban?-dvx*Math.sin(h)-dvz*Math.cos(h):me.v-c.v;
+      const lateral=urban?dvx*Math.cos(h)-dvz*Math.sin(h):(me.vx||0)-(c.vx||0);
+      const radial=(forward*ds+lateral*dx)/Math.max(3.5,distance);
+      const doppler=clamp(343/(343-radial),.85,1.17);
+      const relative=Math.hypot(forward,lateral);
       const level = (local ? 1 : .54 * falloff(distance))*(1-duck);
       const speed = Math.max(0, Math.min(300, c.v * 3.6));
       motorSound(v, c, speed, level, doppler);
-      roadSound(v, c, speed, level, local, ds, dx, relative, length);
+      roadSound(v,c,speed,level,local,ds,dx,relative,radial,doppler,length);
     }
     for (const [id, v] of voices) {
       if (!v.present) { retire(v); voices.delete(id); }
