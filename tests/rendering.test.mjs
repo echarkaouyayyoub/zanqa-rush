@@ -193,3 +193,26 @@ test('Skid effects follow actual slip angle even without the drift control',()=>
   render(16/9,.07,[c],c,c.color,.07);
   assert.ok(kinds.has(8),'slipping rear tires leave a trace');
 });
+
+test('Urban material IDs are isolated from damage and reflect atlas gradients in both shaders',()=>{
+  const web=vm.runInNewContext('sceneFrag',ctx);
+  const vert=vm.runInNewContext('sceneVert',ctx);
+  const native=fs.readFileSync(new URL('../native/coast.gdshader',import.meta.url),'utf8');
+  assert.match(vert,/kind>=32\.&&kind<96\./);
+  assert.match(web,/K>=96\.&&K<=100\./);
+  assert.match(native,/kind >= 32\.0 && kind < 96\.0/);
+  assert.match(native,/kind >= 96\.0 && kind <= 100\.0/);
+  assert.match(web,/dFdx\(h\)\*a\+dFdy\(h\)\*b/);
+  assert.match(web,/roadRepairs\(p\.xz,detail\.r\)/);
+  for(const id of [96,97,98,99,100])assert.match(web,new RegExp('kind=='+id+'\\.'));
+});
+
+test('Vehicle reflection uses the same world frame in WebGL and Godot city mode',()=>{
+  const web=vm.runInNewContext('finishGL',ctx);
+  const native=fs.readFileSync(new URL('../native/finish.gdshaderinc',import.meta.url),'utf8');
+  for(const shader of [web,native]){
+    assert.match(shader,/ray=vec3\(dot\(r\.xz,cityAcross\),r\.y,-dot\(r\.xz,cityAlong\)\)/);
+    assert.match(shader,/run=dot\(world\.xz,cityAlong\)/);
+    assert.match(shader,/edge=max\(dash\*\(1\.[0]?\-smoothstep\(2\.8,3\.1,z\)\),line\)\*\(1\.[0]?\-\.82\*cityMode\)/);
+  }
+});

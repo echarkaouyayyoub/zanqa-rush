@@ -6,6 +6,9 @@ const CYAN := Color("69e6ef")
 const MUTED := Color("9db0c0")
 const INK := Color("0b1623ee")
 const MODEL_IDS := ["golf","m3","mustang"]
+const QUALITY_IDS := ["auto","high","balanced"]
+const QUALITY_NAMES := ["Automatique","Élevé","Équilibré"]
+const RECORD_FIELDS := ["outbound","return","total"]
 const MODEL_NAMES := ["Volkswagen Golf GTI VII","BMW M3 E46","Ford Mustang GT"]
 var sim := preload("res://race_sim.gd").new(false)
 var city_sim := preload("res://city_sim.gd").new()
@@ -36,6 +39,8 @@ var map_open := false
 var hud_tick := 0.0
 var last_result_phase := ""
 var result_saved := false
+var start_best: Dictionary = {}
+var quality := "auto"
 var pad_cache := {}
 
 
@@ -76,6 +81,10 @@ func _ready() -> void:
 	audio.set_levels(levels.engine, levels.effects)
 	audio.mute(muted)
 	scenery.setup(sim, city_sim)
+	var stored_quality: Variant = profile.get_value("driver","quality","auto")
+	if stored_quality in QUALITY_IDS:
+		quality = stored_quality
+	scenery.set_quality(quality)
 	get_viewport().size_changed.connect(_resize)
 	_home()
 
@@ -278,12 +287,31 @@ func _level_row(key: String, title: String, p: Vector2) -> void:
 
 func _settings() -> void:
 	_page("settings")
-	var p := _dialog("SON ET EFFETS",486)
+	var p := _dialog("RÉGLAGES",558)
 	_level_row("engine","Moteurs",p+Vector2(0,88))
 	_level_row("effects","Route, pneus et chocs",p+Vector2(0,166))
 	_level_row("shake","Secousses de caméra",p+Vector2(0,244))
-	_button("ACTIVER LE SON" if muted else "COUPER LE SON",Rect2(p.x,p.y+336,496,53),_mute)
-	_button("RETOUR",Rect2(p.x,p.y+405,496,56),_close_settings,true)
+	_label("Détail graphique",Rect2(p.x,p.y+325,235,37),20)
+	var selector := OptionButton.new()
+	selector.focus_mode = Control.FOCUS_NONE
+	selector.add_theme_font_override("font",text_font)
+	selector.add_theme_font_size_override("font_size",18)
+	selector.add_theme_stylebox_override("normal",_style(Color("233546")))
+	for i in QUALITY_IDS.size():
+		selector.add_item(QUALITY_NAMES[i],i)
+	selector.select(QUALITY_IDS.find(quality))
+	_place(selector,Rect2(p.x+242,p.y+320,254,47))
+	selector.mouse_filter = Control.MOUSE_FILTER_STOP
+	fields.quality = selector
+	selector.item_selected.connect(func(i: int) -> void:
+		if i>=0 and i<QUALITY_IDS.size():
+			quality = QUALITY_IDS[i]
+			scenery.set_quality(quality)
+			profile.set_value("driver","quality",quality)
+			_levels_changed = true
+	)
+	_button("ACTIVER LE SON" if muted else "COUPER LE SON",Rect2(p.x,p.y+389,496,53),_mute)
+	_button("RETOUR",Rect2(p.x,p.y+462,496,56),_close_settings,true)
 
 
 func _mute() -> void:
@@ -336,6 +364,7 @@ func _begin(state: Dictionary) -> void:
 	hud_tick = 0.0
 	last_result_phase = ""
 	result_saved = false
+	start_best = _normalise_record(profile.get_value("driver",_record_key(),{}))
 	_hud()
 
 
@@ -428,7 +457,7 @@ func _pause_menu() -> void:
 	_button("REPRENDRE",Rect2(p.x,p.y+103,496,62),_hud,true,32)
 	_button("RECOMMENCER LE PARCOURS",Rect2(p.x,p.y+176,496,54),_retry)
 	_button("NOUVEAUX POINTS",Rect2(p.x,p.y+241,496,54),_solo)
-	_button("SON ET EFFETS",Rect2(p.x,p.y+306,496,52),_settings)
+	_button("SON, IMAGE ET EFFETS",Rect2(p.x,p.y+306,496,52),_settings)
 	_button("QUITTER LA COURSE",Rect2(p.x,p.y+370,496,50),_home)
 
 
@@ -444,7 +473,46 @@ func _distance(m: float) -> String:
 func _record_key() -> String:
 	if race.is_empty():
 		return ""
-	return "city09_%s_%d_%d_%s" % [str(city_data.get("id","map08")),int(race.city.from),int(race.city.to),model]
+	return "city010_%s_%d_%d_%s" % [str(city_data.get("id","map08")),int(race.city.from),int(race.city.to),model]
+
+
+# Leg records are independent minima. The best outward and return legs may
+# belong to different races; the total record is always an observed finish.
+func _valid_record_time(value: Variant) -> bool:
+	return (value is float or value is int) and is_finite(float(value)) and float(value)>0.0
+
+
+func _normalise_record(value: Variant) -> Dictionary:
+	var record := {}
+	for key: String in RECORD_FIELDS:
+		var candidate: Variant = value.get(key) if value is Dictionary else null
+		record[key] = float(candidate) if _valid_record_time(candidate) else null
+	return record
+
+
+func _record_legs(car: Dictionary) -> Dictionary:
+	var outbound: Variant = car.get("split")
+	var total: Variant = car.get("finish")
+	if not car.get("cityPassed",false) or not _valid_record_time(outbound) or not _valid_record_time(total) or total<=outbound:
+		return {}
+	return {"outbound":float(outbound),"return":float(total)-float(outbound),"total":float(total)}
+
+
+func _updated_record(old: Variant, car: Dictionary) -> Dictionary:
+	var best := _normalise_record(old)
+	var current := _record_legs(car)
+	if current.is_empty():
+		return best
+	for key: String in RECORD_FIELDS:
+		best[key] = minf(float(best[key]),current[key]) if best[key]!=null else current[key]
+	return best
+
+
+func _delta_text(value: Variant, best: Variant) -> String:
+	if not _valid_record_time(value) or not _valid_record_time(best):
+		return ""
+	var delta := float(value)-float(best)
+	return "  ·  %s%.2f s" % ["−" if delta<0.0 else "+",absf(delta)]
 
 
 func _results() -> void:
@@ -457,7 +525,7 @@ func _results() -> void:
 	var title := "VICTOIRE" if not order.is_empty() and order[0].id == me.id and me.finish != null else "ARRIVÉE"
 	if me.finish == null:
 		title = "COURSE TERMINÉE"
-	var p := _dialog(title,582)
+	var p := _dialog(title,626)
 	var subtitle := "A → B → A  ·  COURSE EN VILLE"
 	if me.finish != null:
 		subtitle += "  ·  "+_time(me.finish)
@@ -471,16 +539,23 @@ func _results() -> void:
 		rows.append({"name":name,"time":timer})
 	fields.rows = rows
 	_update_results()
-	if me.finish != null and not result_saved:
-		var old := float(profile.get_value("driver",_record_key(),0))
-		if old == 0 or me.finish < old:
-			_save(_record_key(),me.finish)
+	var legs := _record_legs(me)
+	if not legs.is_empty() and not result_saved:
+		var improved := _updated_record(start_best,me)
+		if improved != start_best:
+			_save(_record_key(),improved)
 		result_saved = true
-	var best := float(profile.get_value("driver",_record_key(),0))
-	_label("Record de ce parcours  "+(_time(best) if best > 0 else "—"),Rect2(p.x,p.y+356,496,35),17,MUTED)
-	_button("REVANCHE",Rect2(p.x,p.y+411,496,58),_retry,true,32)
-	_button("NOUVEAUX POINTS",Rect2(p.x,p.y+480,244,56),_solo)
-	_button("MENU PRINCIPAL",Rect2(p.x+256,p.y+480,240,56),_home)
+	var best: Variant = start_best.get("total")
+	fields.record = _label("Record de ce parcours  "+(_time(best) if best != null else "—"),Rect2(p.x,p.y+350,496,30),17,MUTED)
+	if not legs.is_empty():
+		var current_best: float = minf(legs.total,float(best)) if best!=null else legs.total
+		fields.record.text = "Record de ce parcours  "+_time(current_best)
+		_label("ÉTAPES · ÉCART AU MEILLEUR PERSONNEL",Rect2(p.x,p.y+380,496,23),12,MUTED)
+		fields.outbound_time = _label("ALLER A → B      "+_time(legs.outbound)+_delta_text(legs.outbound,start_best.get("outbound")),Rect2(p.x,p.y+407,496,29),17,CYAN)
+		fields.return_time = _label("RETOUR B → A   "+_time(legs["return"])+_delta_text(legs["return"],start_best.get("return")),Rect2(p.x,p.y+438,496,29),17,CYAN)
+	_button("REVANCHE",Rect2(p.x,p.y+479,496,58),_retry,true,32)
+	_button("NOUVEAUX POINTS",Rect2(p.x,p.y+548,244,56),_solo)
+	_button("MENU PRINCIPAL",Rect2(p.x+256,p.y+548,240,56),_home)
 	last_result_phase = race.phase
 
 
@@ -578,6 +653,8 @@ func _process(delta: float) -> void:
 		hint = "Choisis tes rues jusqu’à la balise B."
 	if goal_ack_until > race.time:
 		hint = "BALISE B VALIDÉE  —  RETOUR À A"
+		if _valid_record_time(me.get("split")):
+			hint = "B VALIDÉ  ·  ALLER "+_time(me.split)+_delta_text(me.split,start_best.get("outbound"))
 	var hit: Variant = me.get("impact")
 	var heavy: bool = hit != null and hit.power >= 0.7 and race.time-hit.at < 0.65
 	if heavy:

@@ -1,4 +1,4 @@
-# El Jadida · réseau urbain (0.9)
+# El Jadida · réseau urbain (0.10)
 
 **© OpenStreetMap contributors** — [attribution et copyright](https://www.openstreetmap.org/copyright) ; données dérivées sous **Open Database License (ODbL) 1.0**.
 [Texte de la licence](https://opendatacommons.org/licenses/odbl/1-0/).
@@ -22,6 +22,7 @@ L'emprise complète correspond à celle proposée dans le code utilisateur (comm
 - Les chemins, pistes et passages piétons traversables dans la compétition fictive peuvent être élargis : en 0.9, chaussée minimale de 5,8 / 9,5 / 12,5 m selon la catégorie, plus des accotements praticables de 0,4 / 0,65 / 0,75 m de chaque côté. Ces largeurs de jeu ne modifient pas les axes ni les données OSM brutes. Les emprises bâties qui empiètent sur ces surfaces sont retaillées ou, exceptionnellement, omises. Les escaliers cartographiés, corridors, zones en projet, accès privés/fermés et restrictions d'accès explicites sur voies motorisées ne sont pas retenus. Les chaussées sont ouvertes dans les deux sens dans ce jeu. Ce n'est pas un système de navigation automobile réelle ni un itinéraire routier autorisé.
 - Largeurs mesurées si renseignées, autrement estimées à partir de la catégorie ou du nombre de voies. Le graphe ne modélise pas toutes les restrictions et obstacles à la circulation réelle. 
 - Les coordonnées et empreintes existantes viennent de la carte. Les hauteurs non renseignées, matériaux, détails de façade, mobilier, signalétique, végétation restent des interprétations artistiques. Cette base ne contient pas de phototextures ni de capture Google Maps.
+- Sur les 7 420 voies, 2 181 sont munies d’une valeur OSM de surface : les valeurs renseignées sont regroupées en six catégories de simulation et les 5 239 voies sans valeur reçoivent par défaut l’asphalte. Ce défaut est une estimation, pas une observation réelle. Les accotements gardent leur propre comportement.
 - Les métadonnées d'édition d'OpenStreetMap (utilisateurs, UID, changesets, etc.) ne sont pas réutilisées.
 
 ## Régénérer

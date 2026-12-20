@@ -191,11 +191,38 @@ func _run() -> void:
 	for i in 4:
 		sound._motor("engine",me,14.4,1,1,.15,true)
 	_check(sound._motors.engine.gear==0 and sound._motors.engine.rpm<3900.0, "Reverse gear and bounded RPM")
+	# Each road class has a distinct, bounded roll/acoustic mix; no PCM
+	# switching at a material boundary. Physics roughness changes it smoothly.
+	var signatures := {}
+	for surface in ["asphalt","paving","gravel","dirt","sand","concrete"]:
+		var mat := sound._surface_mix({"roadSurface":surface},0.0,72.0)
+		signatures[surface] = mat
+		_check(mat.base>0.0 and mat.pitch>0.0 and mat.texture>0.0 and mat.squeal>0.0, "Bounded acoustic surface "+surface)
+	_check(signatures.paving.texture>signatures.asphalt.texture*3 and signatures.gravel.particles>signatures.dirt.particles, "Surface-specific chatter and particles")
+	_check(signatures.asphalt.squeal>signatures.gravel.squeal and signatures.concrete.pitch>signatures.asphalt.pitch, "Surface-specific slip and pitch")
+	_check(sound._surface_mix({"roadSurface":"unknown"},0.0,72.0)==signatures.asphalt, "Unknown surface fallback")
+	_check(sound._surface_mix({"roadSurface":"asphalt","roadRoughness":.95},0.0,72.0).texture>signatures.asphalt.texture, "Roughness alters contact tone")
+	_check(sound._surface_mix({"roadSurface":"paving"},0.0,0.0).base==0.0, "No rolling at rest")
+	var tread: AudioStreamWAV = sound._bank.tread
+	_check(tread.loop_mode==AudioStreamWAV.LOOP_FORWARD and tread.stereo and tread.loop_end>0, "Continuous tread loop")
+	sound.reset_race()
+	me.merge({"cityX":0.0,"cityZ":0.0,"heading":0.0,"worldVX":0.0,"worldVZ":0.0,"v":20.0,"roadSurface":"paving","roadShoulder":0.0},true)
+	other.merge({"cityX":9.0,"cityZ":-1.0,"worldVX":-20.0,"worldVZ":0.0,"v":20.0,"roadSurface":"gravel"},true)
+	sound.drive(cars,me,0.0,sim.length,false)
+	_check(voices.tread.playing and voices.rival0_road.playing and voices.rival0_rush.playing, "Rolling local and spatial crossing rival")
+	var close_pitch := sound._doppler(sound._offset(other,me,sim.length),other,me)
+	other.cityX=-9.0
+	var away_pitch := sound._doppler(sound._offset(other,me,sim.length),other,me)
+	_check(close_pitch>1.0 and away_pitch<1.0, "Perpendicular city crossing signed Doppler")
+	me.roadSurface="gravel"
+	sound.drive(cars,me,.1,sim.length,false)
+	_check(voices.tread.stream==tread and voices.tread.playing and voices.gravel.playing, "Continuous stream through material changes")
 	sound.stop_engine()
+	_check(not voices.tread.playing and not voices.rival0_road.playing, "Retire road layers")
 	_check(sound._motors.is_empty() and not voices.acoustic.playing and not voices.gravel.playing and not voices.ambience.playing, "Retire added layers")
 	sound.queue_free()
 	await create_timer(0.4).timeout
 	_check(AudioServer.bus_count == initial, "Cleanup of private mixer buses")
 	if not failed:
-		print("Sound OK: model firing order, CC0 loop, smooth RPM, shoulder, ambience, stereo, impacts, replay and cleanup.")
+		print("Sound OK: model firing order, CC0 loop, smooth RPM, six surfaces, tread, radial Doppler, ambience, stereo, impacts, replay and cleanup.")
 	quit(1 if failed else 0)

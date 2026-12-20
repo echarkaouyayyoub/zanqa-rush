@@ -39,6 +39,15 @@ func _run() -> void:
 	_require(game.scenery.get_child_count() > 8, "City scene geometry is missing")
 	game._settings()
 	_require(game.fields.engine is HSlider and game.fields.effects is HSlider, "Mixer controls")
+	_require(game.fields.quality is OptionButton and game.fields.quality.item_count == 3,"Graphics quality controls")
+	var saved_quality: String = game.quality
+	game.fields.quality.item_selected.emit(2)
+	_require(game.quality == "balanced","Quality changes immediately")
+	game.quality = saved_quality
+	game.scenery.set_quality(saved_quality)
+	game.profile.set_value("driver","quality",saved_quality)
+	# Avoid saving test-only profile values.
+	game._levels_changed = false
 	game._close_settings()
 	_require(game.screen == "home", "Closed settings to home")
 	game._guide()
@@ -50,7 +59,16 @@ func _run() -> void:
 	_require(game.race.cars.size() == 4 and game.race.city.from != game.race.city.to, "Four cars and distinct A/B points")
 	var initial_course: Dictionary = game.race.city.duplicate()
 	var initial_key: String = game._record_key()
-	_require(not initial_key.is_empty() and initial_key.ends_with(game.model), "Record keyed by course and vehicle")
+	_require(initial_key.begins_with("city010_") and initial_key.ends_with(game.model), "Record keyed by version, course and vehicle")
+	var first: Dictionary = game._updated_record(null,{"cityPassed":true,"split":40.0,"finish":100.0})
+	var second: Dictionary = game._updated_record(first,{"cityPassed":true,"split":60.0,"finish":90.0})
+	_require(first.outbound==40.0 and first["return"]==60.0 and first.total==100.0, "Initial complete record")
+	_require(second.outbound==40.0 and second["return"]==30.0 and second.total==90.0, "Independent leg and total minima")
+	_require(second.outbound+second["return"] != second.total,"Do not add independent leg minima")
+	_require(game._updated_record(second,{"cityPassed":true,"split":20.0,"finish":null})==second,"DNF cannot update records")
+	_require(game._record_legs({"cityPassed":true,"split":INF,"finish":10.0}).is_empty(),"Invalid split rejected")
+	# In-memory faster record prevents writing a fixture to the user's profile.
+	game.profile.set_value("driver",initial_key,{"outbound":0.01,"return":0.01,"total":0.02})
 	var initial := Vector2(game.race.cars[0].cityX,game.race.cars[0].cityZ)
 	_require(game.city_sim.on_road(initial), "Player must spawn on a city street")
 	var finger := InputEventScreenTouch.new()
@@ -120,12 +138,13 @@ func _run() -> void:
 	_require(game.fields.leg.text.begins_with("RETOUR A"), "Return-leg HUD")
 	var a: Vector2 = game.city_sim.nodes[game.race.city.from]
 	_require(game.city_sim.target(game.race.city,me).is_equal_approx(a), "Active marker switches to A")
-	game.profile.set_value("driver",game._record_key(),0.01)
+	_require(game.fields.hint.text.begins_with("B VALIDÉ") and game.fields.hint.text.contains("ALLER"), "B split displayed")
 	me.cityX = a.x
 	me.cityZ = a.y
 	game._physics_process(1.0/60.0)
 	game._process(0.0)
 	_require(me.finish!=null and game.screen=="finish" and game.fields.rows.size()==4, "Complete A-B-A displays result table")
+	_require(game.fields.outbound_time.text.begins_with("ALLER") and game.fields.return_time.text.begins_with("RETOUR"),"Completed leg timings displayed")
 	_require(_click(game,"REVANCHE"), "Replay same course")
 	_require(game.screen=="play" and game.race.city.from==initial_course.from and game.race.city.to==initial_course.to, "Replay retained points")
 	game._pause_menu()

@@ -3,6 +3,7 @@ extends RefCounted
 
 const CELL := 96.0
 const RADIUS := 8.0
+const SURFACES={"asphalt":[1.0,0.0,0.0],"paving":[.83,.68,.33],"gravel":[.70,.76,.67],"dirt":[.62,.79,.83],"sand":[.48,.9,1.22],"concrete":[.95,.32,.1]}
 var nodes := PackedVector2Array()
 var roads: Array[Dictionary] = []
 var links: Array = []
@@ -19,6 +20,20 @@ func _cell(p: Vector2) -> Vector2i:
 	return Vector2i(floori(p.x / CELL), floori(p.y / CELL))
 
 
+func _surface_kind(tag: String) -> String:
+	tag=tag.to_lower()
+	if tag in ["sett","cobblestone","paving_stones","unhewn_cobblestone","brick"]:
+		return "paving"
+	if tag in ["gravel","fine_gravel","pebblestone","compacted"]:
+		return "gravel"
+	if tag in ["dirt","earth","ground","mud","grass","unpaved"]:
+		return "dirt"
+	if tag=="sand":
+		return "sand"
+	if tag.begins_with("concrete"):
+		return "concrete"
+	return "asphalt"
+
 func setup(data: Variant) -> void:
 	if not data is Dictionary:
 		return
@@ -30,10 +45,24 @@ func setup(data: Variant) -> void:
 	points.clear()
 	routes.clear()
 	adapted = str(data.get("id","")).begins_with("el-jadida-city-")
+	var coordinates: Dictionary={}
 	for xy: Array in data.nodes:
+		coordinates[Vector2(xy[0],xy[1])]=nodes.size()
 		nodes.append(Vector2(xy[0], xy[1]))
 		links.append([])
 		adjacency.append([])
+	# Match the way's exact pairs, never infer surface from parallel ways.
+	var tags: Dictionary={}
+	for way: Dictionary in data.get("roads",[]):
+		if not way.has("surface"):
+			continue
+		var kind:=_surface_kind(str(way.surface))
+		var ps: Array=way.points
+		for k in range(1,ps.size()):
+			var i: int=coordinates.get(Vector2(ps[k-1][0],ps[k-1][1]),-1)
+			var j: int=coordinates.get(Vector2(ps[k][0],ps[k][1]),-1)
+			if i>=0 and j>=0:
+				tags[Vector2i(mini(i,j),maxi(i,j))]=kind
 	for edge: Array in data.edges:
 		var i: int = edge[0]
 		var j: int = edge[1]
@@ -46,7 +75,7 @@ func setup(data: Variant) -> void:
 		var half:=paved_half+shoulder
 		if i == j or a.distance_to(b) <= .03:
 			continue
-		var road := {"a":a, "b":b, "sourceHalf":source_half,"pavedHalf":paved_half,"shoulder":shoulder,"half":half, "kind":kind,"i":i,"j":j,"id":roads.size(),"length":a.distance_to(b)}
+		var road := {"a":a, "b":b, "sourceHalf":source_half,"pavedHalf":paved_half,"shoulder":shoulder,"half":half, "kind":kind,"surface":_surface_kind(str(edge[4])) if edge.size()>4 else tags.get(Vector2i(mini(i,j),maxi(i,j)),"asphalt"),"i":i,"j":j,"id":roads.size(),"length":a.distance_to(b)}
 		adjacency[i].append(roads.size())
 		adjacency[j].append(roads.size())
 		links[i].append(j)
@@ -242,6 +271,7 @@ func _make_path(ids: Array) -> PackedVector2Array:
 func _support(p: Vector2,radius: float,paved:=false) -> Dictionary:
 	var best: float=-INF
 	var n:=Vector2.ZERO
+	var kind: String="asphalt"
 	for id: int in grid.get(_cell(p),[]):
 		var road:=roads[id]
 		var q:=Geometry2D.get_closest_point_to_segment(p,road.a,road.b)
@@ -251,7 +281,8 @@ func _support(p: Vector2,radius: float,paved:=false) -> Dictionary:
 		if gap>best:
 			best=gap
 			n=delta.normalized()
-	return {"gap":best,"normal":n}
+			kind=road.surface
+	return {"gap":best,"normal":n,"surface":kind}
 
 func footprint(c: Dictionary,p: Vector2,h: float) -> Dictionary:
 	var m:=_profile(c)
@@ -269,14 +300,35 @@ func footprint(c: Dictionary,p: Vector2,h: float) -> Dictionary:
 func _valid(c: Dictionary,p: Vector2,h: float) -> bool:
 	return footprint(c,p,h).gap>=-.008
 
-func _shoulder_load(c: Dictionary,m: Dictionary,r: Vector2) -> float:
-	if not adapted:
-		return 0.0
-	var tread: float=m.width*.39
+func _contact_load(c: Dictionary,m: Dictionary,f: Vector2,r: Vector2,dt: float) -> void:
 	var p:=_position(c)
-	var a: float=_support(p+r*tread,0.0,true).gap
-	var b: float=_support(p-r*tread,0.0,true).gap
-	return .5*(clampf(-a/.45,0,1)+clampf(-b/.45,0,1))
+	var shoulder:=0.0
+	var grip:=0.0
+	var roughness:=0.0
+	var rolling:=0.0
+	var counts: Dictionary={}
+	for axle: float in [-.5,.5]:
+		for side: float in [-.39,.39]:
+			var q:=_support(p+axle*m.wheelbase*f+side*m.width*r,0.0,true)
+			var slip:=clampf(-q.gap/.45,0,1) if adapted else 0.0
+			var kind: String=q.surface
+			var definition: Array=SURFACES[kind]
+			shoulder+=slip*.25
+			grip+=definition[0]*.25
+			roughness+=definition[1]*.25
+			rolling+=definition[2]*.25
+			counts[kind]=counts.get(kind,0)+1
+	var dominant: String=c.roadSurface if counts.has(c.roadSurface) else counts.keys()[0]
+	for kind: String in counts:
+		if counts[kind]>counts[dominant]:
+			dominant=kind
+	c.roadSurface=dominant
+	var blend:=1-exp(-dt*12)
+	c.roadShoulder=lerpf(c.roadShoulder,shoulder,blend)
+	c.roadGrip=lerpf(c.roadGrip,grip*(1-.27*shoulder),blend)
+	c.roadRoughness=lerpf(c.roadRoughness,maxf(roughness,.55*shoulder),blend)
+	c.roughness=c.roadRoughness
+	c.roadRolling=lerpf(c.roadRolling,rolling+.85*shoulder,blend)
 
 func _spawn(c: Dictionary,from: int,h: float,bots: int) -> void:
 	var f:=_forward(h)
@@ -369,10 +421,10 @@ func create(sim: RefCounted,paint: String,random:=Callable(),model: String="golf
 	var next: int=initial[1] if initial.size()>1 else links[first][0]
 	var h:=_heading(from,nodes[next])
 	for c: Dictionary in race.cars:
-		c.merge({"s":0.0,"x":0.0,"cityX":from.x,"cityZ":from.y,"heading":h,"reverse":false,"worldVX":0.0,"worldVZ":0.0,"cityPassed":false,"cityRoute":PackedVector2Array(),"routeIndex":1,"routeStuck":0.0,"routeRecover":0.0,"routePrev":-1,"routeLane":0.0,"routePass":0.0,"routeAttempts":0.0,"routeYield":0.0,"roadShoulder":0.0,"cityRemaining":INF},true)
+		c.merge({"s":0.0,"x":0.0,"cityX":from.x,"cityZ":from.y,"heading":h,"reverse":false,"worldVX":0.0,"worldVZ":0.0,"cityPassed":false,"cityRoute":PackedVector2Array(),"routeIndex":1,"routeStuck":0.0,"routeRecover":0.0,"routePrev":-1,"routeLane":0.0,"routePass":0.0,"routeAttempts":0.0,"routeYield":0.0,"roadShoulder":0.0,"roadSurface":"asphalt","roadGrip":1.0,"roadRoughness":0.0,"roughness":0.0,"roadRolling":0.0,"cityRemaining":INF},true)
 		_spawn(c,first,h,bots)
 		if c.bot:
-			_assign_route(c,first,second)
+			_assign_route(c,first,second,-1,true)
 		c.cityRemaining=remaining(race,c)
 	for i in range(1,race.cars.size()):
 		var c: Dictionary=race.cars[i]
@@ -438,11 +490,31 @@ func rank(race: Dictionary) -> Array:
 		return a.slot<b.slot)
 	return cars
 
-func _assign_route(c: Dictionary,start: int,end: int,avoid: int=-1) -> void:
+func _assign_route(c: Dictionary,start: int,end: int,avoid: int=-1,align:=false) -> void:
 	var bias: int=maxi(1,c.slot)
 	var ids:=node_path(start,end,bias,avoid)
 	if ids.size()<2:
 		ids=node_path(start,end,bias)
+	if align and ids.size()>=2:
+		var f:=_field(end,bias,avoid)
+		var choice: int=-1
+		var best:=INF
+		for id: int in adjacency[start]:
+			if id==avoid:
+				continue
+			var road:=roads[id]
+			var next: int=road.j if road.i==start else road.i
+			if f.next[next]==start or not is_finite(f.d[next]):
+				continue
+			var bend:=absf(_angle(_heading(nodes[start],nodes[next])-c.heading))
+			var cost: float=f.d[next]+road.length+120*(1-cos(bend))
+			if cost<best:
+				best=cost
+				choice=next
+		if choice>=0 and choice!=ids[1]:
+			var continuation:=node_path(choice,end,bias,avoid)
+			if not continuation.is_empty() and not continuation.has(start):
+				ids=[start]+continuation
 	c.cityRoute=_make_path(ids)
 	c.routeIndex=1
 	c.routeStuck=0.0
@@ -566,6 +638,9 @@ func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 		var v:=sqrt(maxf(2.5,rad)*4.4)
 		target_v=minf(target_v,sqrt(v*v+2*5.2*maxf(0,along-3)))
 		along+=b.distance_to(q)
+	# Speed envelope before reaching the scoring disc leaves time to turn.
+	var goal_distance:=p.distance_to(nodes[goal])
+	target_v=minf(target_v,sqrt(36+10*maxf(0,goal_distance-RADIUS)))
 	target_v=minf(target_v,sqrt(4.2*maxf(2.5,p.distance_to(tgt))/maxf(.1,absf(sin(error))*2)))
 	if c.routeRecover>0:
 		c.routeRecover=maxf(0,c.routeRecover-dt)
@@ -583,8 +658,10 @@ func _bot_input(race: Dictionary,c: Dictionary,dt: float) -> Dictionary:
 		var direction: float=-1.0 if want_reverse else 1.0
 		var delta:=_position(other)-p
 		var ahead:=delta.dot(f)*direction
-		if ahead>0 and ahead<26 and absf(delta.dot(rr))<1.9 and absf(_angle(c.heading-other.heading))<1.3:
-			target_v=minf(target_v,maxf(0,other.v+(ahead-5-speed*.30)*.85))
+		if ahead>0 and ahead<26 and absf(delta.dot(rr))<1.9:
+			var signed:=_velocity(other).dot(f)*direction
+			if absf(_angle(c.heading-other.heading))<1.3 or signed< -1:
+				target_v=minf(target_v,maxf(0,signed+(ahead-5-speed*.30)*.85))
 	c.routeStuck=c.routeStuck+dt if speed<.6 else maxf(0,c.routeStuck-dt*.5)
 	# A pair stopped at a junction can yield with a short manoeuvre.
 	c.routeYield=maxf(0,c.routeYield-dt)
@@ -660,9 +737,8 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	var r:=_right(c.heading)
 	var u:=v0.dot(f)
 	var w:=v0.dot(r)
-	var shoulder:=_shoulder_load(c,m,r)
-	var surface_grip:=1-.27*shoulder
-	c.roadShoulder=shoulder
+	_contact_load(c,m,f,r,dt)
+	var surface_grip: float=c.roadGrip
 	if input.get("gas",false) and speed<.4:
 		c.reverse=false
 	if input.get("brake",false) and not input.get("gas",false) and speed<.4 and input.get("reverse",true):
@@ -698,7 +774,7 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	var limit_y: float=grip_y
 	var scale:=1/maxf(1,Vector2(ax/limit_x,ay/limit_y).length())
 	ax*=scale
-	var rolling: float=.18+d.drag+m.drag*speed*speed+.85*shoulder
+	var rolling: float=.18+d.drag+m.drag*speed*speed+c.roadRolling
 	var vel:=v0+dt*(f*ax+r*ay*scale-(rolling*v0/speed if speed>.02 else Vector2.ZERO))
 	if c.brake and signf(u)*vel.dot(f)<0:
 		vel=vel.dot(r)*r
@@ -759,7 +835,7 @@ func _drive(state: Dictionary,c: Dictionary,input: Dictionary,dt: float) -> void
 	var ax_body:=clampf((vel-v0).dot(ff)/dt,-22,18)
 	var ay_body:=clampf((vel-v0).dot(rr)/dt,-19,19)
 	c.wheelDistance+=(new_u+u)*.5*(.91 if c.brake else 1.045 if c.boost else 1.0)*dt
-	var bump: float=(.009*sin(c.s*1.7)+.005*sin(c.s*4.12))*clampf(speed/28,0,1)
+	var bump: float=(.009*sin(c.s*1.7)+.005*sin(c.s*4.12))*clampf(speed/28,0,1)*(1+c.roadRoughness*1.6)
 	_spring(c,"pitch",clampf(ax_body*.0039,-.042,.038),dt,.045)
 	_spring(c,"roll",clampf(ay_body*.0034,-.042,.042),dt,.045)
 	_spring(c,"ride",bump-.0011*(absf(ax_body)+absf(ay_body)),dt,.045)
@@ -835,6 +911,25 @@ func _crossing(a: Vector2,b: Vector2,goal: Vector2) -> float:
 	var t:=(-bb-sqrt(disc))/(2*aa)
 	return t if t>=0 and t<=1 else -1.0
 
+func _checkpoint_street(p: Vector2,goal: int) -> bool:
+	var field:=_field(goal)
+	var nearest:=INF
+	var best:=INF
+	for id: int in roads_near(p,RADIUS+3):
+		var road:=roads[id]
+		var closest:=Geometry2D.get_closest_point_to_segment(p,road.a,road.b)
+		var offset:=p.distance_to(closest)
+		if offset>road.half or offset>nearest+.35:
+			continue
+		var route:=minf(field.d[road.i]+closest.distance_to(road.a),field.d[road.j]+closest.distance_to(road.b))
+		if offset<nearest-.35:
+			nearest=offset
+			best=route
+		else:
+			nearest=minf(nearest,offset)
+			best=minf(best,route)
+	return best<=RADIUS+2
+
 func step(state: Dictionary,input: Dictionary,dt: float) -> void:
 	if state.phase=="finished":
 		return
@@ -857,7 +952,7 @@ func step(state: Dictionary,input: Dictionary,dt: float) -> void:
 		if c.finish!=null:
 			continue
 		var cross:=_crossing(previous[i],_position(c),target(state.city,c))
-		if cross>=0:
+		if cross>=0 and _checkpoint_street(previous[i].lerp(_position(c),cross),state.city.from if c.cityPassed else state.city.to):
 			if c.cityPassed:
 				c.merge({"finish":state.time-dt+dt*cross,"v":0.0,"vx":0.0,"worldVX":0.0,"worldVZ":0.0,"gas":false,"brake":false,"boost":false,"drift":false},true)
 			else:
@@ -870,7 +965,7 @@ func step(state: Dictionary,input: Dictionary,dt: float) -> void:
 						if road.i==c.routePrev or road.j==c.routePrev:
 							ban=id
 							break
-					_assign_route(c,state.city.to,state.city.from,ban)
+					_assign_route(c,state.city.to,state.city.from,ban,true)
 		if roundi(state.time/dt)%12==0 or cross>=0:
 			c.cityRemaining=remaining(state,c)
 	state.city.passed=state.cars[0].cityPassed

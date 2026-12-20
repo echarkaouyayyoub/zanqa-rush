@@ -54,8 +54,8 @@ void main(){
     normal=chassis*normal;
   }
   height=p.y; route=norm;
-  P=rot*p+origin; N=rot*normal; C=tint; K=kind>=32.?3.:kind;
-  body=vec4(pos,max(0.,kind-32.)/63.);
+  P=rot*p+origin; N=rot*normal; C=tint; K=(kind>=32.&&kind<96.)?3.:kind;
+  body=vec4(pos,(kind>=32.&&kind<96.)?(kind-32.)/63.:0.);
   vec3 q=(P-eye)*view;
   gl_Position=vec4(q.xy*lens+vec2(shift*q.z,0.),q.z*1.0003-.20,q.z);
 }`;
@@ -120,7 +120,7 @@ void main(){
   vec3 delta=eye-P;
   float d=length(delta);
   vec3 v=normalize(delta);
-  bool track=K==1.||(K>=25.&&K<=28.);
+  bool track=K==1.||(K>=25.&&K<=28.)||(K>=96.&&K<=100.);
   vec3 normal=track?normalize(cross(dFdx(P),dFdy(P))):normalize(N);
   vec3 n=dot(v,normal)>0.?normal:-normal;
   vec3 light=normalize(vec3(-.83,.52,.34));

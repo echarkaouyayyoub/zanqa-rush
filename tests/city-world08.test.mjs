@@ -87,3 +87,26 @@ test('adapted El Jadida widths include traversable shoulders, painted lanes and 
     for(let i=0;i<30;i+=10)assert.ok(!ctx.City.onRoad(network,t[i],t[i+2]),'facade or detail intrudes on traversable shoulder');
   }
 });
+
+
+test('Known paving, gravel, dirt, sand and concrete use matching materials and no paint on loose surfaces',()=>{
+  const surfaces=['paving','gravel','dirt','sand','concrete','asphalt'];
+  const nodes=surfaces.flatMap((_,i)=>[[0,i*30],[100,i*30]]);
+  const network=ctx.City.prepare({id:'fixture',bounds:[-20,-20,120,180],nodes,
+    edges:surfaces.map((_,i)=>[i*2,i*2+1,6,2])});
+  network.roads.forEach((r,i)=>r.surface=surfaces[i]);
+  const meshes=[];
+  const w=ctx.makeCityWorld(network,m=>(meshes.push(Array.from(m.data)),meshes.length-1));
+  assert.equal(w.stats.lodTriangles.reduce((a,b)=>a+b,0),w.stats.triangles);
+  const kinds=[96,97,98,99,100,1],seen=new Set();
+  for(const m of meshes)for(let i=0;i<m.length;i+=30){
+    const k=m[i+9];
+    if(kinds.includes(k))seen.add(k);
+    if(k===25){
+      const z=(m[i+2]+m[i+12]+m[i+22])/3;
+      assert.ok(z>110,'no painted lanes on loose or cobbled roads');
+    }
+  }
+  assert.equal(seen.size,6,'all six material IDs appear');
+  assert.ok(w.stats.roadMarkings>0,'asphalt/concrete still painted');
+});

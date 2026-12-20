@@ -5,7 +5,7 @@
 function makeCityWorld(network, upload) {
   if(!network?.roads?.length)throw new Error('Réseau urbain indisponible');
   const map=network.data||{}, [left,top,right,bottom]=map.bounds||network.bounds;
-  const tileSize=150, tiles=new Map(), cell=64;
+  const tileSizes=[150,100,65], tiles=new Map(), cell=64;
   // Store the broad city in packed 32-bit vertex records even during
   // construction; ordinary JS number arrays consume ~3-4x more RAM.
   class PackedVertices {
@@ -22,9 +22,12 @@ function makeCityWorld(network, upload) {
   class CityMesh extends Mesh {
     constructor(kind=0){super(kind);this.data=new PackedVertices();}
   }
-  const group=(p,detail=false)=>{
-    const key=Math.floor(p[0]/tileSize)+':'+Math.floor(p[1]/tileSize)+':'+Number(detail);
-    if(!tiles.has(key))tiles.set(key,{mesh:new CityMesh(),detail});
+  // Additive detail strata: silhouette and road geometry remain at level 0.
+  // Medium facade openings persist further than small trims/furniture.
+  const group=(p,level=0)=>{
+    level=Number(level);
+    const size=tileSizes[level],key=Math.floor(p[0]/size)+':'+Math.floor(p[1]/size)+':'+level;
+    if(!tiles.has(key))tiles.set(key,{mesh:new CityMesh(),level});
     return tiles.get(key).mesh;
   };
   const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
@@ -60,7 +63,8 @@ function makeCityWorld(network, upload) {
     const at=t=>[a[0]+dx*t,a[1]+dz*t];
     for(let k=0;k<count;k++){
       const p=at(k/count),q=at((k+1)/count);
-      const r={a:p,b:q,dx:q[0]-p[0],dz:q[1]-p[1],length:length/count,kind,half,pavedHalf,index,i:k===0?e.i:-1,j:k===count-1?e.j:-1};
+      const surface=e.surface||((kind===0)?'dirt':'asphalt');
+      const r={a:p,b:q,dx:q[0]-p[0],dz:q[1]-p[1],length:length/count,kind,half,pavedHalf,surface,index,i:k===0?e.i:-1,j:k===count-1?e.j:-1};
       r.box=box([p,q],half);
       roadSegments.push(r);register(grid,r.box,r);
     }
@@ -257,15 +261,17 @@ function makeCityWorld(network, upload) {
   // The paved lane, forgiving flush shoulder and raised pedestrian sidewalk
   // are separate surfaces; the shoulder ends precisely at the collision
   // capsule width. No decorative fence, prop or curb may enter that envelope.
-  const roadColors=['#817569','#454950','#454950'], shoulderColors=['#9e917e','#857e72','#7e7b73'], asphaltY=[.003,.009,.009];
+  const material={asphalt:[1,'#454950'],paving:[96,'#8e8a7e'],gravel:[97,'#948b7b'],dirt:[98,'#927d69'],sand:[99,'#b6a083'],concrete:[100,'#999b98']};
+  const roadMaterial=r=>material[r.surface]||material.asphalt;
+  const shoulderColors=['#9e917e','#857e72','#7e7b73'], asphaltY=[.003,.009,.009];
   const shoulderY=-.005, joins=new Map();
   function join(p,r,q){
     const key=p[0].toFixed(4)+','+p[1].toFixed(4);
     const old=joins.get(key), entry={q,half:r.half,pavedHalf:r.pavedHalf};
-    if(!old)joins.set(key,{p,half:r.half,pavedHalf:r.pavedHalf,kind:r.kind,dirs:[entry]});
+    if(!old)joins.set(key,{p,half:r.half,pavedHalf:r.pavedHalf,kind:r.kind,surface:r.surface,dirs:[entry]});
     else {
       old.dirs.push(entry);
-      if(r.half>old.half||r.half===old.half&&r.kind>old.kind)old.kind=r.kind;
+      if(r.half>old.half||r.half===old.half&&r.kind>old.kind){old.kind=r.kind;old.surface=r.surface;}
       old.half=Math.max(old.half,r.half);old.pavedHalf=Math.max(old.pavedHalf,r.pavedHalf);
     }
   }
@@ -296,7 +302,8 @@ function makeCityWorld(network, upload) {
       ribbon(m,p(0,-w),p(0,w),p(L,w),p(L,-w),shoulderColors[kind]||shoulderColors[1],24,shoulderY);
       shoulderTriangles+=2;
     }
-    ribbon(m,p(0,-wp),p(0,wp),p(L,wp),p(L,-wp),roadColors[kind]||roadColors[1],kind===0?24:1,y);
+    const [surfaceID,surfaceColor]=roadMaterial(r),paintable=surfaceID===1||surfaceID===100;
+    ribbon(m,p(0,-wp),p(0,wp),p(L,wp),p(L,-wp),surfaceColor,surfaceID,y);
     join(a,r,b);join(b,r,a);
 
     const urban=kind>0&&inhabited(p(L*.5),Math.min(32,L*.37+16));
@@ -328,7 +335,7 @@ function makeCityWorld(network, upload) {
         if(start>=0)flush(L);
       }
     }
-    if(kind>0&&wp>=3.3&&L>4.0&&(urban||kind===2)){
+    if(paintable&&kind>0&&wp>=3.3&&L>4.0&&(urban||kind===2)){
       const pad=node=>node>=0&&(network.links?.[node]?.length||0)>=3?Math.max(4.2,wp*.84):.14;
       const lo=pad(r.i),hi=L-pad(r.j);
       // Segments belonging to the same boulevard share metric paint spacing.
@@ -377,8 +384,8 @@ function makeCityWorld(network, upload) {
       }
     }
   }
-  for(const {p,half:w,pavedHalf:wp,kind,dirs} of joins.values()){
-    const m=group(p),y=asphaltY[kind]??.009,color=roadColors[kind]||roadColors[1];
+  for(const {p,half:w,pavedHalf:wp,kind,surface,dirs} of joins.values()){
+    const m=group(p),y=asphaltY[kind]??.009,[materialID,color]=roadMaterial({surface});
     // Triangulate only the part of the endpoint disk not already covered
     // by incident road rectangles. Each rectangle covers a computable
     // interval on the circumference, including short segments. This is
@@ -420,7 +427,7 @@ function makeCityWorld(network, upload) {
       return count;
     };
     if(w-wp>.015)shoulderTriangles+=cap(w,shoulderY+.0004,shoulderColors[kind]||shoulderColors[1],24,'half');
-    cap(wp,y+.0008,color,kind===0?24:1,'pavedHalf');
+    cap(wp,y+.0008,color,materialID,'pavedHalf');
   }
   // Original locally inspired palette: predominantly coastal whitewashed
   // plaster, warm adobe and stone, with varied blue/green painted trims.
@@ -443,8 +450,12 @@ function makeCityWorld(network, upload) {
       return (area<74?1+(rand()>.5):2+Math.floor(rand()*2.6))*2.85+.3+rand()*.15;
     };
   let buildingCount=footprints.length;
+  const facadeBudgets=new Map();
+  // Keep the original coarse per-block geometry ceiling even though medium
+  // and fine draw chunks are smaller, otherwise dense streets inflate RAM.
+
   for(const {building,p,area,b} of footprints){
-    const center=avg(p),m=group(center),dm=group(center,true),rand=random(building.id),H=wallSize(building,area,rand),
+    const center=avg(p),m=group(center),dm=group(center,1),close=group(center,2),rand=random(building.id),H=wallSize(building,area,rand),
       levels=parseFloat(building.levels??building['building:levels']),
       floors=Math.min(10,Math.max(1,Number.isFinite(levels)&&levels>0?Math.floor(levels):Math.round(H/2.85))),
       wall=pastel[Math.floor(rand()*pastel.length)],roof=roofs[Math.floor(rand()*roofs.length)],
@@ -452,7 +463,9 @@ function makeCityWorld(network, upload) {
       storefront=doors[Math.floor(rand()*doors.length)],awning=awnings[Math.floor(rand()*awnings.length)],plinth=plinths[Math.floor(rand()*plinths.length)];
     m.kind=21;polygon(m,p,H,roof);
     const near=nearest(center,32+Math.max(b[2]-b[0],b[3]-b[1])*.5);
-    let detailBudget=Math.min(2450-dm.data.length/30,near.road?.kind===2?132:90);
+    const budgetKey=Math.floor(center[0]/150)+':'+Math.floor(center[1]/150);
+    const initialTriangles=(dm.data.length+close.data.length)/30;
+    let detailBudget=Math.min(2700-(facadeBudgets.get(budgetKey)||0),near.road?.kind===2?142:96);
     const commercial=area>55&&H>5.2&&(building.type==='commercial'||building.type==='retail'||near.road?.kind===2&&rand()<.39);
     const apartment=H>5.1&&rand()<.63,industrial=['industrial','warehouse','garage','shed'].includes(building.type)||area>850&&!commercial;
     const facadeEdges=[];
@@ -489,9 +502,10 @@ function makeCityWorld(network, upload) {
     facadeEdges.sort((a,b)=>b.score-a.score);
     for(const {f,l,i,out,protrude} of facadeEdges){
       if(detailBudget<8)break;
-      const face=(x0,x1,y0,y1,col,k=21,o=.018)=>{
+      const face=(x0,x1,y0,y1,col,k=21,o=.018,fine=false)=>{
         if(x1-x0<.05||y1-y0<.05||detailBudget<2)return;
-        dm.kind=k;dm.quad(f(x0,y0,o),f(x1,y0,o),f(x1,y1,o),f(x0,y1,o),col);detailBudget-=2;
+        const dst=fine?close:dm;
+        dst.kind=k;dst.quad(f(x0,y0,o),f(x1,y0,o),f(x1,y1,o),f(x0,y1,o),col);detailBudget-=2;
       };
       face(0,l,0,industrial?.62:.52,plinth,29,.015);
       if(detailBudget>18&&commercial){
@@ -521,12 +535,12 @@ function makeCityWorld(network, upload) {
               const h0=h+.17;
               for(let l=0;l<3;l++){
                 let s=x-sw*.66+l*sw*.52;
-                face(s,s+sw*.25,h0,h0+.08,'#eee9d8',0,.058);
+                face(s,s+sw*.25,h0,h0+.08,'#eee9d8',0,.058,true);
               }
             }
             else if(!industrial){
-              face(x+dw*.31,x+dw*.36,.88,1.02,'#b7a078',0,.058);
-              face(x-dw*.31,x+dw*.31,.22,.56,accent,21,.055);
+              face(x+dw*.31,x+dw*.36,.88,1.02,'#b7a078',0,.058,true);
+              face(x-dw*.31,x+dw*.31,.22,.56,accent,21,.055,true);
             }
             if(commercial&&protrude>.28&&detailBudget>8){
               const shade=.68*protrude;dm.kind=21;
@@ -545,12 +559,16 @@ function makeCityWorld(network, upload) {
           face(left-.105,right+.105,bot-.11,top+.10,trim,21,.024);
           face(left-.021,right+.021,bot-.023,top+.022,'#454d4b',21,.039);
           face(left+.025,right-.025,bot+.035,top-.034,glass,22,.049);
-          if(j===0||out.road?.kind===2)face(x-.025,x+.025,bot,top,trim,21,.059);
+          if(j>0&&detailBudget>10&&out.road?.kind===2){
+            face(left+.016,right-.016,top+.021,top+.086,trim,21,.063,true);
+            face(left+.016,right-.016,(bot+top)*.5-.028,(bot+top)*.5+.028,trim,21,.062,true);
+          }
+          if(j===0||out.road?.kind===2)face(x-.032,x+.032,bot,top,trim,21,.059,true);
           if(j>0&&k%2===0){
-            face(left-.09,right+.09,bot-.13,bot-.063,trim,21,.075);
+            face(left-.09,right+.09,bot-.13,bot-.063,trim,21,.075,true);
             if(protrude>.22&&detailBudget>4){
-              dm.kind=21;const o=Math.min(.19,protrude*.65);
-              dm.quad(f(left-.075,bot-.062,.058),f(right+.075,bot-.062,.058),f(right+.075,bot-.062,o),f(left-.075,bot-.062,o),trim);
+              close.kind=21;const o=Math.min(.19,protrude*.65);
+              close.quad(f(left-.075,bot-.062,.058),f(right+.075,bot-.062,.058),f(right+.075,bot-.062,o),f(left-.075,bot-.062,o),trim);
               detailBudget-=2;
             }
           }
@@ -560,15 +578,15 @@ function makeCityWorld(network, upload) {
             const w=Math.min(step*.44,1.22),depth=protrude*.86,by=y0+.17;
             dm.kind=21;dm.quad(f(x-w,by,0),f(x+w,by,0),f(x+w,by,depth),f(x-w,by,depth),trim);
             dm.quad(f(x-w,by-.12,depth),f(x+w,by-.12,depth),f(x+w,by,depth),f(x-w,by,depth),trim);
-            face(x-w,x+w,by+.70,by+.765,accent,0,depth);
+            face(x-w,x+w,by+.70,by+.765,accent,0,depth,true);
             for(let n=0;n<5;n++){
               const xx=x-w+n*w*.5;
-              face(xx-.024,xx+.024,by,by+.74,accent,0,depth);
+              face(xx-.027,xx+.027,by,by+.74,accent,0,depth,true);
             }
             detailBudget-=4;
           }else if(j>0&&rand()<.36&&ww>.85&&detailBudget>5){
-            face(left-.24,left-.055,bot,top,accent,23,.055);
-            face(right+.055,right+.24,bot,top,accent,23,.055);
+            face(left-.24,left-.055,bot,top,accent,23,.055,true);
+            face(right+.055,right+.24,bot,top,accent,23,.055,true);
           }
         }
       }
@@ -580,6 +598,8 @@ function makeCityWorld(network, upload) {
         dm.kind=21;dm.box(center[0],H+.65,center[1],rw,1.3,rd,wall);
       }
     }
+    const used=(dm.data.length+close.data.length)/30-initialTriangles;
+    facadeBudgets.set(budgetKey,(facadeBudgets.get(budgetKey)||0)+used);
   }
 
   let landmarkStructures=0;
@@ -632,6 +652,10 @@ function makeCityWorld(network, upload) {
     m.box(.16,5.14,-.88,.23,.13,.46,'#646d69');
     m.kind=5;m.box(.16,5.064,-.89,.17,.018,.35,'#d8dacf');
     m.place();
+    const d=group(p,2);d.place([p[0],.15,p[1]],yaw);d.kind=0;
+    d.box(0,.12,0,.26,.24,.26,'#565953');
+    d.tube([0,.25,0],[0,.75,0],.092,'#7e8278',5);
+    d.place();
   }
   function palm(p,rand,H){
     const m=group(p,true);
@@ -681,7 +705,7 @@ function makeCityWorld(network, upload) {
     }else if(item.kind===2||rand()<.58){
       lamp(item.p,item.yaw+(item.side===-1?Math.PI*.5:-Math.PI*.5));lamps++;
       if(seaside&&rand()>.45&&furniture(item.outer,.62)){
-        const m=group(item.outer,true);
+        const m=group(item.outer,2);
         m.place([item.outer[0],.03,item.outer[1]],item.yaw);m.kind=0;
         m.box(0,.46,0,1.64,.11,.43,'#9a7354');m.box(0,.82,.20,1.64,.14,.11,'#9a7354');
         for(const x of [-.65,.65])m.box(x,.26,0,.09,.45,.37,'#666760');
@@ -749,19 +773,19 @@ function makeCityWorld(network, upload) {
 
   // Consume each chunk after upload. Shadow pass and camera frustum culling
   // can use compact bounds; detail groups have a shorter distance threshold.
-  let triangles=terrain.data.length/30;
+  let triangles=terrain.data.length/30, lodTriangles=[triangles,0,0];
   terrain.data=terrain.data.finish();
   const terrainModel=upload(terrain),groups=[];
   terrain.data=null;
-  for(const {mesh,detail} of tiles.values()){
+  for(const {mesh,level} of tiles.values()){
     if(!mesh.data.length)continue;
     mesh.data=mesh.data.finish();
     const bounds=[Infinity,Infinity,Infinity,-Infinity,-Infinity,-Infinity];
     for(let i=0;i<mesh.data.length;i+=10)for(let k=0;k<3;k++){
       const q=mesh.data[i+k];bounds[k]=Math.min(q,bounds[k]);bounds[k+3]=Math.max(q,bounds[k+3]);
     }
-    triangles+=mesh.data.length/30;
-    groups.push({model:upload(mesh),bounds:[bounds[0],bounds[2],bounds[3],bounds[5]],s:0,shade:null,detail});
+    triangles+=mesh.data.length/30;lodTriangles[level]+=mesh.data.length/30;
+    groups.push({model:upload(mesh),bounds:[bounds[0],bounds[2],bounds[3],bounds[5]],s:0,shade:null,detail:level>0,level});
     mesh.data=null;
   }
   // Scenic menu camera on a mapped avenue, not an artificial track pose.
@@ -785,5 +809,5 @@ function makeCityWorld(network, upload) {
     }
   }
   return {terrain:terrainModel,groups,models:groups,markers:[marker('#7ce5eb','A'),marker('#ffcf66','B')],showcase,
-    source:map.source||'OpenStreetMap',stats:{triangles,groups:groups.length,shoulderTriangles,crosswalks,roadMarkings,buildings:buildingCount,skippedBuildings,clippedBuildings,lamps,palms,trees,wallCount,landmarkStructures}};
+    source:map.source||'OpenStreetMap',stats:{triangles,lodTriangles,groups:groups.length,shoulderTriangles,crosswalks,roadMarkings,buildings:buildingCount,skippedBuildings,clippedBuildings,lamps,palms,trees,wallCount,landmarkStructures}};
 }

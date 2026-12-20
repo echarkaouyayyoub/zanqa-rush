@@ -60,13 +60,15 @@ test('Each scene emits finite triangle buffers and valid draw bindings',()=>{
 });
 
 test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and A-B-A finish',()=>{
-  const html=read('index.html'),elements={},events={},callbacks=[];
+  const html=read('index.html'),elements={},events={},callbacks=[],saved=new Map();
+  let appliedQuality=null;
   const dummy=()=>{};
   const stub=()=>({style:{},dataset:{},addEventListener:dummy,setAttribute:dummy,blur:dummy,children:[],classList:{add:dummy,remove:dummy,toggle:dummy},
     append(...c){this.children.push(...c);},replaceChildren(){this.children=[];},getContext(){return new Proxy({},{get:()=>dummy});}});
   for(const [,id] of html.matchAll(/id="([^"]+)"/g)){assert.ok(!elements[id]);elements[id]={...stub(),id};}
   const panels=['help','settings','paused','results','errorPanel'].map(k=>elements[k]);
   const ctx={location:{protocol:'file:'},innerHeight:720,innerWidth:1280,setTimeout:()=>0,clearTimeout:dummy,
+    localStorage:{getItem:k=>saved.get(k)??null,setItem:(k,v)=>saved.set(k,v)},
     performance:{now:()=>0},requestAnimationFrame:fn=>callbacks.push(fn),addEventListener:(e,f)=>events[e]=f,
     document:{getElementById:id=>elements[id],documentElement:{},createElement:stub,createTextNode:t=>t,
       addEventListener:dummy,querySelectorAll:s=>s==='.panel'?panels:[]}};
@@ -74,7 +76,8 @@ test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and
   let race,net;
   for(const [,path] of html.matchAll(/<script src="([^"]+)"/g)){
     if(path==='src/game.js'){
-      ctx.gpu=()=>({});ctx.Renderer=()=>dummy;
+      ctx.gpu=()=>({});ctx.Renderer=()=>Object.assign(dummy,{setQuality:q=>{appliedQuality=q;}});
+      ctx.devicePixelRatio=2;
       const create=ctx.City.create,seedRandom=()=>{let v=137;return ()=>{v=(Math.imul(v,1664525)+1013904223)>>>0;return v/4294967296;};};
       ctx.City.create=(n,p,_r,m,b,pair)=>{net=n;race=create(n,p,seedRandom(),m,b,pair);return race;};
     }
@@ -86,6 +89,11 @@ test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and
   assert.equal(elements.inspection,undefined);
   elements.carModel.value="m3";elements.carModel.onchange();
   elements.tune.onclick();assert.equal(elements.settings.hidden,false);
+  assert.equal(appliedQuality,'auto');assert.equal(elements.quality.value,'auto');
+  elements.quality.value='balanced';elements.quality.onchange();assert.equal(appliedQuality,'balanced');
+  assert.ok(elements.scene.width*elements.scene.height<=1202000);
+  elements.quality.value='high';elements.quality.onchange();assert.equal(appliedQuality,'high');
+  assert.ok(elements.scene.width*elements.scene.height<=2303000);
   for(const key of ['shake','engine','effects']){
     elements[key].value='0';elements[key].oninput();assert.equal(elements[key+'Value'].textContent,'0 %');
   }
@@ -110,8 +118,13 @@ test('City UI smoke: sole urban race, settings, map, pause, same-pair replay and
   // Position fixture at actual checkpoint; end-to-end AI navigation is tested separately.
   const car=race.cars[0];[car.cityX,car.cityZ]=net.nodes[b];car.worldVX=car.worldVZ=0;frame();
   assert.equal(car.cityPassed,true);assert.equal(elements.lap.textContent,'RETOUR · 2/2');
+  assert.ok(elements.message.textContent.startsWith('B VALIDÉ · ALLER '));
   [car.cityX,car.cityZ]=net.nodes[a];car.worldVX=car.worldVZ=0;frame();
   assert.equal(elements.results.hidden,false);assert.equal(elements.scores.children.length,4);
+  assert.equal(elements.legRecords.hidden,false);assert.ok(elements.outboundTime.textContent.includes(':'));assert.ok(elements.returnTime.textContent.includes(':'));
+  const recordKey=[...saved.keys()].find(k=>k.includes('best010'));
+  assert.ok(recordKey);const recorded=JSON.parse(saved.get(recordKey));
+  assert.ok(recorded.outbound>0&&recorded.return>0&&recorded.total>0);
   elements.again.onclick();assert.equal(race.city.from,a);assert.equal(race.city.to,b);
 });
 
@@ -132,4 +145,26 @@ test('City navigation uses right-handed world coordinates, heading-up local map 
   assert.equal(end[0],614);
   assert.ok(Math.abs((end[1]-320)/(end[0]-320)-130/680)<1e-8);
   assert.deepEqual(Array.from(nav.offset(18,-23,0)),[18,-23]);
+});
+
+
+test('Leg records are independent, version-safe values from completed valid A-B-A races only',()=>{
+  const ctx={};
+  runInNewContext(read('src/game.js').split("\n(() => {")[0],ctx);
+  const R=ctx.CityRecords;
+  const empty=R.normalise(null);
+  assert.equal(empty.total,null);
+  assert.equal(R.complete({cityPassed:true,split:40,finish:null}),null);
+  assert.equal(R.complete({cityPassed:false,split:40,finish:80}),null);
+  assert.equal(R.complete({cityPassed:true,split:80,finish:80}),null);
+  assert.equal(R.complete({cityPassed:true,split:NaN,finish:80}),null);
+  assert.equal(R.complete({cityPassed:true,split:0,finish:80}),null);
+  const first=R.update(empty,{cityPassed:true,split:40,finish:100});
+  const second=R.update(first,{cityPassed:true,split:60,finish:90});
+  assert.equal(first.outbound,40);assert.equal(first.return,60);assert.equal(first.total,100);
+  assert.equal(second.outbound,40);assert.equal(second.return,30);assert.equal(second.total,90);
+  assert.notEqual(second.total,second.outbound+second.return);
+  const dnf=R.update(second,{cityPassed:true,split:15,finish:null});assert.equal(dnf.outbound,40);
+  assert.equal(R.delta(50,40),10);assert.equal(R.delta(30,40),-10);assert.equal(R.delta(50,null),null);
+  assert.equal(R.normalise({outbound:Infinity,return:-1,total:'30'}).total,null);
 });

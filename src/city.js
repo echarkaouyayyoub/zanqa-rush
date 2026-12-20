@@ -6,19 +6,40 @@ globalThis.City = (() => {
   const clamp = (v, min, max) => Math.max(min, Math.min(max,v));
   const heading = (a,b) => Math.atan2(a[0]-b[0],a[1]-b[1]);
 
+  // Surface labels follow OSM way tags, not visual appearance. Unknown ways use
+  // dry asphalt as a neutral game assumption, not an observed survey.
+  const SURFACES={asphalt:[1,0,.0],paving:[.83,.68,.33],gravel:[.70,.76,.67],dirt:[.62,.79,.83],sand:[.48,.9,1.22],concrete:[.95,.32,.1]};
+  function surfaceKind(tag){
+    tag=String(tag||'').toLowerCase();
+    if(['sett','cobblestone','paving_stones','unhewn_cobblestone','brick'].includes(tag))return 'paving';
+    if(['gravel','fine_gravel','pebblestone','compacted'].includes(tag))return 'gravel';
+    if(['dirt','earth','ground','mud','grass','unpaved'].includes(tag))return 'dirt';
+    if(tag==='sand')return 'sand';if(tag.startsWith('concrete'))return 'concrete';return 'asphalt';
+  }
+  const coordinateKey=p=>p[0]+','+p[1];
   function prepare(data) {
     const { nodes, edges } = data;
     const adapted=typeof data.id==='string'&&data.id.startsWith('el-jadida-city-');
     const links = nodes.map(() => []), adjacency = nodes.map(() => []), grid = new Map();
+    // The graph and each original way share the same rounded coordinates.
+    // Only match exact pairs so adjacent/parallel roads never share their tags.
+    const coords=new Map(nodes.map((p,i)=>[coordinateKey(p),i])),tags=new Map();
+    for(const w of data.roads??[])if(w.surface){
+      const surface=surfaceKind(w.surface);
+      for(let k=1;k<w.points.length;k++){
+        const i=coords.get(coordinateKey(w.points[k-1])),j=coords.get(coordinateKey(w.points[k]));
+        if(i!==undefined&&j!==undefined)tags.set(i<j?key(i,j):key(j,i),surface);
+      }
+    }
     let west = Infinity, north = Infinity, east = -Infinity, south = -Infinity;
-    const roads = edges.filter(([i,j])=>i!==j&&Math.hypot(nodes[i][0]-nodes[j][0],nodes[i][1]-nodes[j][1])>.03).map(([i,j,sourceHalf,kind],id) => {
+    const roads = edges.filter(([i,j])=>i!==j&&Math.hypot(nodes[i][0]-nodes[j][0],nodes[i][1]-nodes[j][1])>.03).map(([i,j,sourceHalf,kind,tag],id) => {
       // Keep OSM centre lines and tags intact. Model wider competition streets,
       // with a small traversable, lower-grip verge beyond their asphalt.
       const pavedHalf=adapted?Math.max(sourceHalf,[2.9,4.75,6.25][kind]??sourceHalf):sourceHalf;
       const shoulder=adapted?([.4,.65,.75][kind]??0):0,half=pavedHalf+shoulder;
       const a = nodes[i], b = nodes[j], dx = b[0]-a[0], dz = b[1]-a[1];
       links[i].push(j); links[j].push(i);
-      const road = { id,i,j,a,b,sourceHalf,pavedHalf,shoulder,half,kind,dx,dz,length2:dx*dx+dz*dz };
+      const road = { id,i,j,a,b,sourceHalf,pavedHalf,shoulder,half,kind,surface:tag?surfaceKind(tag):tags.get(i<j?key(i,j):key(j,i))??'asphalt',dx,dz,length2:dx*dx+dz*dz };
       adjacency[i].push(road);adjacency[j].push(road);
       const x0 = Math.min(a[0],b[0])-half, x1 = Math.max(a[0],b[0])+half;
       const z0 = Math.min(a[1],b[1])-half, z1 = Math.max(a[1],b[1])+half;
@@ -159,14 +180,22 @@ globalThis.City = (() => {
     return worst;
   }
   const valid=(net,c,x,z,h)=>footprint(net,c,x,z,h).gap>=-.008;
-  function shoulderLoad(net,c,m,r) {
-    if(!net.adapted)return 0;
-    // Both wheel tracks contribute progressively, avoiding a sudden grip change
-    // when just one tyre crosses the asphalt/shoulder boundary.
-    const tread=m.width*.39;
-    const a=support(net,c.cityX+r[0]*tread,c.cityZ+r[1]*tread,0,true).gap;
-    const b=support(net,c.cityX-r[0]*tread,c.cityZ-r[1]*tread,0,true).gap;
-    return .5*(clamp(-a/.45,0,1)+clamp(-b/.45,0,1));
+  function contactLoad(net,c,m,f,r,dt) {
+    // Four distinct tyres, one continuous load mixture at 60 Hz. The margin
+    // remains the same physical capsule union used by the body collider.
+    let shoulder=0,grip=0,roughness=0,rolling=0;
+    const counts={};
+    for(const axle of [-.5,.5])for(const side of [-.39,.39]){
+      const p=support(net,c.cityX+axle*m.wheelbase*f[0]+side*m.width*r[0],c.cityZ+axle*m.wheelbase*f[1]+side*m.width*r[1],0,true);
+      const slip=net.adapted?clamp(-p.gap/.45,0,1):0,kind=p.road?.surface??'asphalt',def=SURFACES[kind];
+      shoulder+=slip*.25;grip+=def[0]*.25;roughness+=def[1]*.25;rolling+=def[2]*.25;counts[kind]=(counts[kind]??0)+1;
+    }
+    c.roadSurface=Object.keys(counts).reduce((a,b)=>counts[b]>counts[a]?b:a,c.roadSurface&&counts[c.roadSurface]?c.roadSurface:Object.keys(counts)[0]);
+    const blend=1-Math.exp(-dt*12);
+    c.roadShoulder=mix(c.roadShoulder,shoulder,blend);
+    c.roadGrip=mix(c.roadGrip,grip*(1-.27*shoulder),blend);
+    c.roadRoughness=mix(c.roadRoughness,Math.max(roughness,.55*shoulder),blend);c.roughness=c.roadRoughness;
+    c.roadRolling=mix(c.roadRolling,rolling+.85*shoulder,blend);
   }
 
   function spawn(net,c,from,h,slot,allowBots){
@@ -216,9 +245,9 @@ globalThis.City = (() => {
     let next=initial[1]??net.links[first][0];
     const h=heading(from,net.nodes[next]);
     for(const c of race.cars){
-      Object.assign(c,{s:0,x:0,cityX:from[0],cityZ:from[1],heading:h,reverse:false,worldVX:0,worldVZ:0,cityPassed:false,cityRoute:[],routeIndex:1,routeStuck:0,routeRecover:0,routePrev:-1,routeLane:0,routePass:0,routeAttempts:0,routeYield:0,roadShoulder:0,routeLastX:from[0],routeLastZ:from[1],cityRemaining:Infinity});
+      Object.assign(c,{s:0,x:0,cityX:from[0],cityZ:from[1],heading:h,reverse:false,worldVX:0,worldVZ:0,cityPassed:false,cityRoute:[],routeIndex:1,routeStuck:0,routeRecover:0,routePrev:-1,routeLane:0,routePass:0,routeAttempts:0,routeYield:0,roadShoulder:0,roadSurface:'asphalt',roadGrip:1,roadRoughness:0,roughness:0,roadRolling:0,routeLastX:from[0],routeLastZ:from[1],cityRemaining:Infinity});
       spawn(net,c,first,h,c.slot,bots>0);
-      if(c.bot)assignRoute(net,race,c,first,second);
+      if(c.bot)assignRoute(net,race,c,first,second,-1,true);
       c.cityRemaining=remaining(net,race,c);
     }
     // In the rare case a spawn cannot safely fit three additional cars, place
@@ -257,9 +286,27 @@ globalThis.City = (() => {
     return [...race.cars].sort((a,b)=>(a.finish??Infinity)-(b.finish??Infinity)||
       (a.cityRemaining??remaining(net,race,a))-(b.cityRemaining??remaining(net,race,b))||a.slot-b.slot);
   }
-  function assignRoute(net,race,c,start,end,avoid=-1){
+  function assignRoute(net,race,c,start,end,avoid=-1,align=false){
     let ids=nodePath(net,start,end,c.slot||1,avoid);
     if(ids.length<2)ids=nodePath(net,start,end,c.slot||1);
+    if(align&&ids.length>=2){
+      // Cars face the start street. Do not start a racer backwards merely
+      // because its individual path preference weights a different street.
+      const f=field(net,end,c.slot||1,avoid),origin=net.nodes[start];
+      let choice=null,best=Infinity;
+      for(const r of net.adjacency[start]){
+        if(r.id===avoid)continue;
+        const next=r.i===start?r.j:r.i;
+        if(f.next[next]===start||!Number.isFinite(f.d[next]))continue;
+        const bend=Math.abs(angle(heading(origin,net.nodes[next])-c.heading));
+        const cost=f.d[next]+Math.sqrt(r.length2)+120*(1-Math.cos(bend));
+        if(cost<best){best=cost;choice=next;}
+      }
+      if(choice!==null&&choice!==ids[1]){
+        const continuation=nodePath(net,choice,end,c.slot||1,avoid);
+        if(continuation.length&&!continuation.includes(start))ids=[start,...continuation];
+      }
+    }
     c.cityRoute=makePath(net,ids);c.routeIndex=1;c.routeStuck=0;c.routeRecover=0;c.routeLane=0;c.routePass=0;c.routeAttempts=0;c.routeYield=0;
     c.routePrev=ids.at(-2)??-1;
   }
@@ -339,6 +386,10 @@ globalThis.City = (() => {
       const v=Math.sqrt(Math.max(2.5,rad)*4.4);
       targetV=Math.min(targetV,Math.sqrt(v*v+2*5.2*Math.max(0,along-3)));along+=dist(b,q);
     }
+    // Anticipate the turnaround before entering B's 8 m scoring disc.
+    // At the end of either leg aim for 6 m/s, using a 5 m/s² brake envelope.
+    const goalDistance=dist(p,net.nodes[goal]);
+    targetV=Math.min(targetV,Math.sqrt(36+10*Math.max(0,goalDistance-checkpointRadius)));
     targetV=Math.min(targetV,Math.sqrt(4.2*Math.max(2.5,dist(p,tgt))/Math.max(.1,Math.abs(Math.sin(error))*2)));
     if(c.routeRecover>0)c.routeRecover=Math.max(0,c.routeRecover-dt);
     // A real three-point turn can use reverse in a blind alley. Never teleport.
@@ -354,8 +405,12 @@ globalThis.City = (() => {
       // Otherwise two bots turning at the same junction can block forever.
       const direction=wantReverse?-1:1;
       const delta=[other.cityX-p[0],other.cityZ-p[1]],ahead=dot(delta,f)*direction,side=dot(delta,rr);
-      if(ahead>0&&ahead<26&&Math.abs(side)<1.9&&Math.abs(angle(c.heading-other.heading))<1.3)
-        targetV=Math.min(targetV,Math.max(0,other.v+(ahead-5-speed*.30)*.85));
+      if(ahead>0&&ahead<26&&Math.abs(side)<1.9){
+        const signed=dot([other.worldVX,other.worldVZ],f)*direction;
+        // Relative speed is signed: an approaching car cannot be treated as
+        // a leader moving away. Brake for closing traffic and occupied space.
+        if(Math.abs(angle(c.heading-other.heading))<1.3||signed<-1)targetV=Math.min(targetV,Math.max(0,signed+(ahead-5-speed*.30)*.85));
+      }
     }
     c.routeStuck=speed<.6?c.routeStuck+dt:Math.max(0,c.routeStuck-dt*.5);
     // A stopped pair may need to give way rather than indefinitely braking.
@@ -423,8 +478,8 @@ globalThis.City = (() => {
     const m=profile(c),d=condition(c),steer=clamp(Number(input.steer)||0,-1,1),v0=[c.worldVX,c.worldVZ],old=[c.cityX,c.cityZ,c.heading],speed=Math.hypot(...v0);
     c.wall=Math.max(0,c.wall-dt);c.stun=Math.max(0,c.stun-dt);c.yawKick*=Math.exp(-4*dt);c.spark=Math.max(0,c.spark-dt);
     const f=forward(c.heading),r=right(c.heading),u=dot(v0,f),w=dot(v0,r);
-    const shoulder=shoulderLoad(net,c,m,r),surfaceGrip=1-.27*shoulder;
-    c.roadShoulder=shoulder;
+    contactLoad(net,c,m,f,r,dt);
+    const surfaceGrip=c.roadGrip;
     // Only engage reverse when nearly stopped. Accelerating while reversing
     // brakes the vehicle first, then shifts gear; no instant velocity flip.
     if(input.gas&&speed<.4)c.reverse=false;
@@ -451,7 +506,7 @@ globalThis.City = (() => {
     const yawTarget=clamp(yaw,-yawLimit,yawLimit);
     const ay=clamp(-u*yawTarget-w*(c.drift?1.55:6.5),-32,32),limx=m.longGrip*d.grip*surfaceGrip,limy=gripY;
     const scale=1/Math.max(1,Math.hypot(ax/limx,ay/limy));ax*=scale;
-    const rolling=.18+d.drag+m.drag*speed*speed+.85*shoulder;
+    const rolling=.18+d.drag+m.drag*speed*speed+c.roadRolling;
     let vx=v0[0]+dt*(f[0]*ax+r[0]*ay*scale-(speed>.02?rolling*v0[0]/speed:0));
     let vz=v0[1]+dt*(f[1]*ax+r[1]*ay*scale-(speed>.02?rolling*v0[1]/speed:0));
     if(c.brake&&Math.sign(u)*dot([vx,vz],f)<0){const lateral=dot([vx,vz],r);vx=lateral*r[0];vz=lateral*r[1];}
@@ -492,7 +547,7 @@ globalThis.City = (() => {
     c.v=Math.abs(newU);c.vx=dot([vx,vz],rr);
     const axBody=clamp(dot([vx-v0[0],vz-v0[1]],ff)/dt,-22,18),ayBody=clamp(dot([vx-v0[0],vz-v0[1]],rr)/dt,-19,19);
     c.wheelDistance+=(newU+u)*.5*(c.brake?.91:c.boost?1.045:1)*dt;
-    const bump=(.009*Math.sin(c.s*1.7)+.005*Math.sin(c.s*4.12))*clamp(speed/28,0,1);
+    const bump=(.009*Math.sin(c.s*1.7)+.005*Math.sin(c.s*4.12))*clamp(speed/28,0,1)*(1+c.roadRoughness*1.6);
     spring(c,'pitch',clamp(axBody*.0039,-.042,.038),dt,.045);
     spring(c,'roll',clamp(ayBody*.0034,-.042,.042),dt,.045);
     spring(c,'ride',bump-.0011*(Math.abs(axBody)+Math.abs(ayBody)),dt,.045);
@@ -538,6 +593,19 @@ globalThis.City = (() => {
     if(C<=0)return 0;if(A<1e-9)return null;const disc=B*B-4*A*C;
     if(disc<0)return null;const t=(-B-Math.sqrt(disc))/(2*A);return t>=0&&t<=1?t:null;
   }
+  // A geometrically close but disconnected/parallel street isn't a valid
+  // checkpoint approach. Match the closest street centre line and graph cost.
+  function checkpointStreet(net,p,goal){
+    const f=field(net,goal);let nearest=Infinity,best=Infinity;
+    for(const r of roadsNear(net,...p,checkpointRadius+3)){
+      const t=clamp(((p[0]-r.a[0])*r.dx+(p[1]-r.a[1])*r.dz)/r.length2,0,1),l=Math.sqrt(r.length2);
+      const offset=dist(p,[r.a[0]+r.dx*t,r.a[1]+r.dz*t]);
+      if(offset>r.half||offset>nearest+.35)continue;
+      const route=Math.min(f.d[r.i]+l*t,f.d[r.j]+l*(1-t));
+      if(offset<nearest-.35){nearest=offset;best=route;}else{nearest=Math.min(nearest,offset);best=Math.min(best,route);}
+    }
+    return best<=checkpointRadius+2;
+  }
   function step(net,race,input={},dt=1/60){
     if(race.phase==="finished")return;
     race.time+=dt;if(race.time<0)return;race.phase="race";
@@ -551,7 +619,7 @@ globalThis.City = (() => {
     for(let i=0;i<race.cars.length;i++){
       const c=race.cars[i];if(c.finish!==null)continue;
       const goal=target(net,race.city,c),cross=crossing(previous[i],carPos(c),goal,checkpointRadius);
-      if(cross!==null){
+      if(cross!==null&&checkpointStreet(net,[mix(previous[i][0],c.cityX,cross),mix(previous[i][1],c.cityZ,cross)],c.cityPassed?race.city.from:race.city.to)){
         if(c.cityPassed){
           c.finish=race.time-dt+dt*cross;c.v=c.vx=c.worldVX=c.worldVZ=0;c.gas=c.brake=c.boost=c.drift=false;
         }else{
@@ -559,7 +627,7 @@ globalThis.City = (() => {
           if(c.bot){
             // Avoid the arriving street when an alternate return road exists.
             const a=race.city.to,b=c.routePrev,ban=net.adjacency[a].find(r=>r.i===b||r.j===b)?.id??-1;
-            assignRoute(net,race,c,a,race.city.from,ban);
+            assignRoute(net,race,c,a,race.city.from,ban,true);
           }
         }
       }

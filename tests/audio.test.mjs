@@ -222,3 +222,46 @@ test('Both offline builds embed the identical licensed acoustic recording',()=>{
     assert.ok(source.includes('69d74b106509037ce547429e4c3f9ae906b0fffe88d0bb8b3b5a8b0cfc239048'));
   }
 });
+
+test('Six surfaces blend distinct tyre beds and retain source phase through changes',()=>{
+  const {me,rival,sources,filters,frame,sound}=apparatus();
+  Object.assign(me,{cityX:0,cityZ:0,heading:0,v:20,vx:6,brake:false,roadShoulder:0});
+  Object.assign(rival,{cityX:1000,cityZ:1000});
+  frame(0);
+  const roll=filters.find(f=>f.Q.value===.75),
+        detail=filters.find(f=>f.Q.value===2.1),
+        grit=filters.find(f=>f.Q.value===.8),
+        tyre=filters.find(f=>f.Q.value===14);
+  assert.ok(roll&&detail&&grit&&tyre);
+  const n=sources.length;
+  const signatures={};
+  for(const [i,surface] of ['asphalt','paving','gravel','dirt','sand','concrete'].entries()){
+    me.roadSurface=surface;frame(.1*(i+1));
+    signatures[surface]=[roll.out.gain.value,roll.frequency.value,detail.out.gain.value,grit.out.gain.value,tyre.out.gain.value];
+    assert.equal(sources.length,n);
+  }
+  assert.equal(new Set(Object.values(signatures).map(x=>x.join(','))).size,6);
+  assert.ok(signatures.paving[2]>signatures.asphalt[2]*3);
+  assert.ok(signatures.gravel[3]>signatures.dirt[3]&&signatures.asphalt[3]===0);
+  assert.ok(signatures.asphalt[4]>signatures.gravel[4]);
+  me.roadSurface='unknown';
+  frame(1);assert.deepEqual([roll.out.gain.value,roll.frequency.value,detail.out.gain.value,grit.out.gain.value,tyre.out.gain.value],signatures.asphalt);
+  me.roadRoughness=.9;frame(1.1);assert.ok(detail.out.gain.value>signatures.asphalt[2]);
+  me.v=0;frame(1.2);assert.equal(roll.out.gain.value,0);assert.equal(detail.out.gain.value,0);
+  sound.stop();assert.ok(sources.every(s=>s.stopped));
+});
+
+test('Perpendicular city passes use signed radial Doppler and distance instead of forward displacement',()=>{
+  const {me,rival,sources,frame,filters}=apparatus();
+  Object.assign(me,{cityX:0,cityZ:0,heading:0,worldVX:0,worldVZ:0,v:0});
+  Object.assign(rival,{cityX:9,cityZ:-1,heading:Math.PI/2,worldVX:-20,worldVZ:0,v:20});
+  frame(0);
+  const exhaust=sources.filter(s=>s.continuous)[0];
+  const before=exhaust.frequency.value;
+  const rush=filters.filter(f=>f.Q.value===.67)[0];
+  assert.ok(rush.out.gain.value>0);
+  rival.cityX=-9;frame(.1);
+  assert.ok(exhaust.frequency.value<before);
+  rival.cityX=-50;frame(.2);
+  assert.equal(rush.out.gain.value,0);
+});
