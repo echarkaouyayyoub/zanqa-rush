@@ -261,7 +261,6 @@ function makeCityWorld(network, upload) {
   // The paved lane, forgiving flush shoulder and raised pedestrian sidewalk
   // are separate surfaces; the shoulder ends precisely at the collision
   // capsule width. No decorative fence, prop or curb may enter that envelope.
-  const roadColors=['#817569','#454950','#454950'];
   const material={asphalt:[1,'#454950'],paving:[96,'#8e8a7e'],gravel:[97,'#948b7b'],dirt:[98,'#927d69'],sand:[99,'#b6a083'],concrete:[100,'#999b98']};
   const roadMaterial=r=>material[r.surface]||material.asphalt;
   const shoulderColors=['#9e917e','#857e72','#7e7b73'], asphaltY=[.003,.009,.009];
@@ -451,6 +450,10 @@ function makeCityWorld(network, upload) {
       return (area<74?1+(rand()>.5):2+Math.floor(rand()*2.6))*2.85+.3+rand()*.15;
     };
   let buildingCount=footprints.length;
+  const facadeBudgets=new Map();
+  // Keep the original coarse per-block geometry ceiling even though medium
+  // and fine draw chunks are smaller, otherwise dense streets inflate RAM.
+
   for(const {building,p,area,b} of footprints){
     const center=avg(p),m=group(center),dm=group(center,1),close=group(center,2),rand=random(building.id),H=wallSize(building,area,rand),
       levels=parseFloat(building.levels??building['building:levels']),
@@ -460,7 +463,9 @@ function makeCityWorld(network, upload) {
       storefront=doors[Math.floor(rand()*doors.length)],awning=awnings[Math.floor(rand()*awnings.length)],plinth=plinths[Math.floor(rand()*plinths.length)];
     m.kind=21;polygon(m,p,H,roof);
     const near=nearest(center,32+Math.max(b[2]-b[0],b[3]-b[1])*.5);
-    let detailBudget=Math.min(2450-dm.data.length/30,near.road?.kind===2?142:96);
+    const budgetKey=Math.floor(center[0]/150)+':'+Math.floor(center[1]/150);
+    const initialTriangles=(dm.data.length+close.data.length)/30;
+    let detailBudget=Math.min(2700-(facadeBudgets.get(budgetKey)||0),near.road?.kind===2?142:96);
     const commercial=area>55&&H>5.2&&(building.type==='commercial'||building.type==='retail'||near.road?.kind===2&&rand()<.39);
     const apartment=H>5.1&&rand()<.63,industrial=['industrial','warehouse','garage','shed'].includes(building.type)||area>850&&!commercial;
     const facadeEdges=[];
@@ -593,6 +598,8 @@ function makeCityWorld(network, upload) {
         dm.kind=21;dm.box(center[0],H+.65,center[1],rw,1.3,rd,wall);
       }
     }
+    const used=(dm.data.length+close.data.length)/30-initialTriangles;
+    facadeBudgets.set(budgetKey,(facadeBudgets.get(budgetKey)||0)+used);
   }
 
   let landmarkStructures=0;

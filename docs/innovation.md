@@ -342,3 +342,52 @@ Le filtre frustum réduit les appels cumulés de 19,2 %, mais le nouveau détail
 3. [P2] **Chronos intermédiaires de revanche A→B / B→A** — classement final seul peu informatif pour comparer deux itinéraires | afficher les écarts avec le meilleur passage personnel sur les deux étapes, uniquement à la même paire de balises et même voiture/version | stratégie originale de choix des rues, sans mode supplémentaire | coût faible | confusion entre record partiel et final | conserver un unique chrono final et parcours libre, vérification déterministe de la séparation des records et du reset de revanche ; domaine ergonomie/tests.
 
 Le relief, les surfaces différenciées et le coût visuel restent au backlog, sans promesse d'exécution entre sessions.
+
+## Cycle 0.10 — reprise sur la référence 0.9 vérifiée
+
+La première itération 0.10 n'a pas été publiée avant la suppression de l'espace de travail temporaire. Cette reprise s'appuie sur l'arbre GitHub 0.9 `0c8972d119412bbd847a4e9c45b4501795f22ea6`, restauré et vérifié. Les chiffres ci-dessous proviennent de **nouveaux essais sur le code reconstruit** ; ils ne sont pas repris d'un build perdu. Les changements sont sauvegardés progressivement dans une branche distincte, sans fusion dans main.
+
+### Audit initial et décisions livrées
+
+- **P0 · Pilotage et équité.** Le choix d'une première rue sans rapport avec le cap de départ, l'arrivée trop rapide dans la balise et la vitesse non signée des véhicules opposés causaient des retours prolongés en marche arrière. Désormais le choix du premier segment tient compte du cap, l'approche de la balise anticipe le freinage (cible 6 m/s au rayon de 8 m), le calcul d'évitement utilise la vitesse relative signée. Les balises utilisent aussi la proximité sur le graphe et non la seule distance géométrique. Aucun téléportage, aucune restriction de l'itinéraire humain. Quatre contacts de pneus filtrent l'adhérence, le roulement et la rugosité selon six familles de revêtements ; ces coefficients représentent une simulation simplifiée, pas des pneus mesurés ni quatre suspensions mécaniques.
+- **P1 · Rendu/performance.** Trois niveaux de détail, index spatial et hystérésis de distance pour la décoration proche et lointaine ; profil auto/élevé/équilibré en WebGL et Godot. L'équilibré réduit la résolution maximale du canvas Web à environ 1,2 MP (élevé 2,3 MP) et le budget de cache ; l'auto choisit selon l'appareil. Les revêtements réels renseignés sont distingués par des matériaux assortis : photographies Poly Haven CC0 conservées, détails procéduraux améliorés, microrelief, vitrage et reflets de voiture stabilisés. Plus de détails de carrosserie et de roues originaux sans modèles constructeur.
+- **P2 · Stratégie de revanche.** Chronos A–B, B–A et total indépendants pour la même paire ordonnée de points, voiture, carte et version ; enregistrer uniquement une course complète et valide. Les meilleurs segments de deux courses différentes ne constituent jamais un record total fictif. Écart au record antérieur affiché en B et au résultat ; réglage et historique sauvegardés localement. Aucun nouveau mode.
+- **Audio.** Bruit et timbre du roulement différenciés selon surface, vitesse et effort, transitions lissées, position et Doppler des rivaux. Sons hybrides, pas des enregistrements spécifiques à chacun des véhicules. Aucune dépendance externe ajoutée.
+
+### Audit comparatif indépendant à 60 Hz
+
+Le test optionnel `node tests/city-audit.mjs [source-dir] [seed-count]` exécute 30 graines déterministes par défaut sur le réseau réel. Le pilote externe utilise **seulement** les commandes de conduite (look-ahead sur une route choisie, vitesse et direction) ; les adversaires utilisent la logique normale du jeu. L'observation dure au plus 900 s sans arrêt anticipé après le joueur. Échantillonnage de la marge d'empreinte toutes les 30 images physiques. Pour comparer, indiquer le répertoire `src` d'une ancienne version propre (même carte, mêmes entrées). Contrôle de ≥98 % d'IA classées et de la tolérance d'empreinte de 8 mm. Le test est volontairement hors du glob des tests ordinaires et écrit uniquement sur la sortie standard.
+
+| Indicateur (30 courses actives) | 0.9 restauré | 0.10 noyau |
+| --- | ---: | ---: |
+| Pilote externe classé | 27/30 | 28/30 |
+| Adversaires classés | 90/90 | 90/90 |
+| Compteur de contacts des adversaires | 397 | 259 (−34,8 %) |
+| Temps cumulé des 90 IA en marche arrière | 5 760,5 s | 1 670,88 s (−71,0 %) |
+| Marge minimale de l'empreinte | −0,0079978 m | −0,00799984 m (tolérance 8 mm) |
+
+Les trois cas de retour difficile sont meilleurs : graine 813, temps arrière cumulé IA 1 299 → 10,2 s ; 1051, 623 → 20,6 s ; 817568, 1 589 → 2,08 s. L'audit n'est pas un essai de pilotage humain : deux DNF du contrôleur externe restent observés, et certaines IA des graines 1500 et 999 reculent encore plusieurs minutes malgré leur arrivée. Priorité suivante : améliorer la manœuvre de retournement en espace étroit sans détériorer la sortie de crise.
+
+### Budget graphique et validation
+
+Rejeu du driver factice Web, Golf GTI à 20 m/s, 16:9, caméra réinitialisée à chaque nœud. Les résultats sont des **appels/triangles soumis**, pas des FPS ni un benchmark GPU. Après révision du plafond de décoration par tuile, le décor total passe de 2 025 787 à 2 104 869 triangles (+3,9 %), répartis en 5 886 groupes : L0 1 105 417, L1 770 478 et L2 228 974 triangles.
+
+| Nœud | 0.9 | 0.10 élevé | 0.10 équilibré |
+| ---: | ---: | ---: | ---: |
+| 11014 | 23 / 15 440 | 23 / 16 420 | 23 / 16 420 |
+| 11974 | 21 / 16 690 | 25 / 17 030 | 24 / 16 768 |
+| 25000 | 28 / 13 173 | 28 / 14 153 | 28 / 14 153 |
+| 40000 | 27 / 17 336 | 27 / 18 316 | 27 / 18 316 |
+| 45800 | 33 / 98 194 | 40 / 90 154 | 38 / 88 968 |
+
+Triangles cumulés des cinq vues 160 833 → 156 073 (élevé, −3,0 %) / 154 625 (équilibré, −3,9 %). Sur la vue dense, −8,2 % / −9,4 %. Certains appels supplémentaires résultent de la séparation des détails ; le gain GPU réel doit être mesuré. Les passes natives et Web restent synchronisées. Le test des shaders GLES3 a été réalisé sous Mesa logiciel ; aucune revendication de photoréalisme ni de fluidité sur appareil physique.
+
+Contrôles du noyau restauré : 104/104 tests Web, 13/13 suites Godot 4.8 sans affichage, bake et import réussis. Les tests de scène valident aussi le sélecteur graphique, la carte orientée, les commandes tactiles, les enregistrements des deux étapes, le retour, la revanche et la pause. La mesure active ci-dessus valide les invariants de conduite mais ne remplace pas une session humaine. Le terrain vertical reste plat ; les dimensions non renseignées sont des estimations artistiques ; la majorité des voies n'indique pas de matériau exact. Sur PC et téléphone, le p95 des frames, l'échauffement, la consommation, l'écoute et le comportement au volant restent à tester.
+
+### Trois priorités pour le prochain chantier
+
+1. **P0 — Manœuvres de retour et de dépassement prédictives.** Les longues marches arrière de certaines graines persistent malgré −71 % cumulé : détecter le manque de progression cyclique, planifier un court retournement à trois temps sur les arêtes connectées et tester la clairance et le conflit de trajectoires avant de l'engager. Coût moyen/élevé, risque d'impasse supplémentaire. Critère : `tests/city-audit.mjs` ≥98 % IA classées, pas de régression 813/1051/817568, réduction notable de 1500/999 et marge ≥−8 mm ; parité JS/GDScript. Domaine physique/IA.
+2. **P1 — Relief réel et budget matériel.** Chercher d'abord une source d'altitude géoréférencée compatible et suffisamment fine ; en l'absence de données fiables, ne pas inventer la topographie. Analyser ensuite les zones denses et le cache par tranches ; profils, façades, ombres et matériaux doivent garder leur lisibilité proche. Coût élevé, risque de pente incohérente avec le réseau et caméra. Critères : captures fixes et transitions, mesure p95 CPU/GPU après chauffe sur PC et Android, aucune traversée du sol ou incohérence de collisions ; domaine rendu/performance et pilotage.
+3. **P2 — Comparer ses itinéraires sans mode annexe.** Dans la revanche existante, proposer en option la trace compacte du dernier parcours valide sur la carte complète, échantillonnée par distance et plafonnée en taille. L'utilisateur garde la liberté totale des choix ; le chrono final n'est pas modifié, aucune flèche de parcours imposée. Coût faible/moyen, risque d'encombrement visuel et de stockage. Critères : traces versionnées pour la même paire, uniquement course terminée, effacement possible, pas d'effet sur la simulation ni d'obstruction du navigateur ; domaine ergonomie.
+
+Le suivi d'innovation se poursuit au prochain cycle actif, et chaque proposition fait l'objet d'une implémentation et d'une validation avant d'être considérée livrée.
